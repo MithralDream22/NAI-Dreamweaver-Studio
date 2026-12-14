@@ -8,7 +8,7 @@ export const events = new Emitter();
 const settings = {
   apiKey: '',
   // appearance (TrueScribe themes)
-  followSystem: true, lightId: 'peach', darkId: 'midnight', fixedId: 'midnight',
+  followSystem: false, lightId: 'peach', darkId: 'novelai', fixedId: 'novelai', themeVersion: 1,
   // models
   showCurated: false,
   // enhance (upscale) defaults: V5 High effort, strength 0.2, noise 0, Max
@@ -16,6 +16,7 @@ const settings = {
   showEnhanceControls: false,
   // prompt editor
   autocomplete: true, tagSources: { danbooru: true, e621: true }, weightStep: 0.05, underscoreToSpace: true,
+  tagAssist: true, tagAutoPlace: true,
   // canvas
   penOnly: false, wheelZoom: true,
   // generation
@@ -28,7 +29,7 @@ const gen = {
   prompt: '', uc: '', quality: true, qualityId: 'standard', ucPreset: 'heavy',
   width: 832, height: 1216,
   steps: 23, scale: 5, sampler: 'k_euler_ancestral', noiseSchedule: 'karras', cfgRescale: 0, varietyPlus: false,
-  seed: '', transparent: false,
+  seed: '', transparent: false, furry: false, resGroup: 'Normal',
   characters: [],
   interactions: [],
   useCoords: false,
@@ -53,6 +54,12 @@ const saveChunks = persisted('ndws.chunks.v1', chunks);
 // merge nested defaults that may be missing in older saves
 settings.enhance = { modelKey: 'v5', effort: 'high', strength: 0.2, noise: 0, scale: 'max', ...settings.enhance };
 gen.i2i = { strength: 0.7, noise: 0, colorCorrect: true, ...gen.i2i };
+
+// one-time switch to the NovelAI theme as the new default
+if ((settings.themeVersion || 1) < 2) {
+  Object.assign(settings, { followSystem: false, fixedId: 'novelai', darkId: 'novelai', themeVersion: 2 });
+  saveSettings();
+}
 
 export function saveAll() { saveSettings(); saveGen(); saveUi(); saveChunks(); }
 

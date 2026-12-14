@@ -9,6 +9,7 @@ import { openEditor } from '../editor/editor.js';
 import { openExtend } from '../editor/extend.js';
 import { slider, seg, select } from './widgets.js';
 import { openSettings } from './settings.js';
+import { setThumbSource } from './chunks.js';
 
 let current = null;          // history record being shown
 let records = [];            // history list (newest first, without full blobs revoked)
@@ -27,12 +28,7 @@ export function buildStage(stageEl, historyEl) {
   events.on('subscription', (s) => {
     if (!s) { anlas.textContent = state.settings.apiKey ? 'Anlas: ?' : 'No API key'; return; }
     if (s.error) { anlas.textContent = 'API key rejected'; return; }
-    const u = s.usage;
-    let battery = '';
-    if (u && typeof u === 'object') {
-      const left = u.remaining ?? u.left ?? null, total = u.limit ?? u.total ?? null;
-      if (left != null && total) battery = ` · V5 ${Math.round((left / total) * 100)}%`;
-    }
+    const battery = '';
     anlas.textContent = `${s.anlas.toLocaleString()} Anlas${s.isOpus ? ' · Opus' : ''}${battery}`;
   });
 
@@ -171,6 +167,7 @@ export function buildStage(stageEl, historyEl) {
     const patch = { prompt: m.prompt ?? '', uc: m.uc ?? '' };
     if (m.quality != null) patch.quality = m.quality;
     if (m.ucPreset) patch.ucPreset = m.ucPreset;
+    if (m.furry != null) patch.furry = !!m.furry;
     if (all) {
       for (const k of ['steps', 'scale', 'sampler', 'noiseSchedule', 'cfgRescale', 'varietyPlus', 'modelKey', 'effort']) if (m[k] != null) patch[k] = m[k];
       if (m.width && m.height && current.meta.kind !== 'enhance') { patch.width = m.width; patch.height = m.height; }
@@ -307,5 +304,6 @@ export function buildStage(stageEl, historyEl) {
     }
   });
 
+  setThumbSource(async () => current?.blob || null);
   return { show, get current() { return current; } };
 }

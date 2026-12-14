@@ -3,6 +3,7 @@ import { h, clear, modal, toast, confirmDialog, downloadBlob, pickFiles, lsGet }
 import { state, setSettings, events, saveAll } from '../state.js';
 import { THEMES, activeTheme, pickTheme, drawBackdrop, applyTheme } from '../themes.js';
 import { switchEl, slider, seg } from './widgets.js';
+import { refreshEditors } from './promptEditor.js';
 import * as gen from '../generate.js';
 import * as db from '../db.js';
 
@@ -55,6 +56,8 @@ export function openSettings() {
       h('div.row', h('span.small', 'Tag sources'),
         switchEl('Danbooru', s.tagSources.danbooru, (v) => setSettings({ tagSources: { ...state.settings.tagSources, danbooru: v } })),
         switchEl('e621', s.tagSources.e621, (v) => setSettings({ tagSources: { ...state.settings.tagSources, e621: v } }))),
+      switchEl('Tag order assistant: group related tags and check the order of character prompts', s.tagAssist, (v) => { setSettings({ tagAssist: v }); refreshEditors(); }),
+      switchEl('Put new tags in their place in character prompts (autocomplete and Tag Library)', s.tagAutoPlace, (v) => setSettings({ tagAutoPlace: v })),
       switchEl('Insert tags with spaces instead of underscores', s.underscoreToSpace, (v) => setSettings({ underscoreToSpace: v })),
       slider('Scroll step', 0.01, 0.25, 0.01, s.weightStep, (v) => setSettings({ weightStep: v }), { title: 'How much one wheel notch changes a weight group' }),
       h('p.small.muted', h('kbd', 'Ctrl+B'), ' weights the selection as 1::text::. Hover a weighted part and scroll to change it (Shift = fine). ', h('kbd', 'Ctrl+↑/↓'), ' changes the part at the caret, ', h('kbd', 'Ctrl+Shift+B'), ' removes the weight.')),

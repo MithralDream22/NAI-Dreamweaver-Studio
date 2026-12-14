@@ -2,7 +2,7 @@
 // vibes, precise reference, image settings and the Generate button.
 
 import { h, clear, toast, clamp } from '../util.js';
-import { state, events, setGen, setUi } from '../state.js';
+import { state, events, setGen, setUi, saveChunkList } from '../state.js';
 import { MODELS, visibleModels, modelByKey, RESOLUTIONS, SAMPLERS, NOISE_SCHEDULES, snap64, MAX_PIXELS } from '../api/models.js';
 import { createPromptEditor } from './promptEditor.js';
 import { slider, switchEl, seg, select, section } from './widgets.js';
@@ -31,6 +31,30 @@ export function buildSidebar(root) {
   effort.title = 'V5 Full effort: Medium is a distilled 14-step model that costs about 42% less';
   const effortRow = h('div.row', h('span.label', 'Effort'), effort);
   const capsHint = h('div.small.muted');
+  // Opus V5 usage allowance: a small depleting ring next to the effort toggle
+  const ringArc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  const ringSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  ringSvg.setAttribute('viewBox', '0 0 24 24'); ringSvg.setAttribute('width', '20'); ringSvg.setAttribute('height', '20');
+  ringSvg.innerHTML = '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-opacity=".2" stroke-width="3"/>';
+  for (const [k, v] of Object.entries({ cx: 12, cy: 12, r: 9, fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'stroke-linecap': 'round', transform: 'rotate(-90 12 12)', 'stroke-dasharray': '56.55 56.55' })) ringArc.setAttribute(k, v);
+  ringSvg.append(ringArc);
+  const ringPct = h('span.usage-pct');
+  const usageRing = h('span.usage-ring.hidden', ringSvg, ringPct);
+  function syncUsage() {
+    const m = modelByKey(state.gen.modelKey);
+    const u = gen.lastSubscription?.usage;
+    usageRing.classList.toggle('hidden', !(m.family === 'v5' && u));
+    if (!u) return;
+    const pct = u.isNegative ? 0 : Math.max(0, Math.min(100, u.percent));
+    const C = 2 * Math.PI * 9;
+    ringArc.setAttribute('stroke-dasharray', `${(C * pct) / 100} ${C}`);
+    ringPct.textContent = Math.round(pct) + '%';
+    usageRing.classList.toggle('low', u.isNegative || pct < 5);
+    const perDay = u.secondsPerPercent > 0 ? Math.round((86400 / u.secondsPerPercent) * 10) / 10 : 0;
+    usageRing.title = `Opus V5 allowance: ${pct.toFixed(1)}% left (~${Math.round(17.3 * pct)} images)` +
+      (perDay ? `, refills ~${perDay}%/day (~${Math.round(17.3 * perDay)} images)` : '') +
+      '. When it is empty, V5 images cost Anlas; V4.5 and V4 stay free on Opus.';
+  }
   function fillModels() {
     clear(modelSel);
     for (const m of visibleModels(state.settings.showCurated)) modelSel.append(h('option', { value: m.key, selected: m.key === state.gen.modelKey }, m.label));
@@ -42,13 +66,28 @@ export function buildSidebar(root) {
   modelSel.addEventListener('change', () => switchModel(modelSel.value));
 
   // ---------------------------------------------------------- prompt
-  const pPrompt = createPromptEditor({ value: g.prompt, placeholder: 'Write your prompt here. Use tags to describe what you want to see…', label: 'Prompt', onChange: (v) => { state.gen.prompt = v; setGen({ prompt: v }, 'self'); } });
-  const pUc = createPromptEditor({ value: g.uc, placeholder: 'Undesired content…', label: 'Undesired content', onChange: (v) => { setGen({ uc: v }, 'self'); } });
-  const qualitySw = switchEl('Add quality tags', g.quality, (v) => setGen({ quality: v }), 'Appends the model\'s quality tags');
+  const pPrompt = createPromptEditor({ kind: 'main', value: g.prompt, placeholder: 'Write your prompt here. Use tags to describe what you want to see…', label: 'Prompt', onChange: (v) => { state.gen.prompt = v; setGen({ prompt: v }, 'self'); } });
+  const pUc = createPromptEditor({ kind: 'uc', value: g.uc, placeholder: 'Undesired content…', label: 'Undesired content', onChange: (v) => { setGen({ uc: v }, 'self'); } });
+  const qualitySw = switchEl('Quality tags', g.quality, (v) => setGen({ quality: v }), 'Appends the model\'s quality tags');
+  const furrySw = switchEl('🐾 Furry mode', g.furry, (v) => setGen({ furry: v }), 'Starts the prompt with “fur dataset” to use NovelAI\'s furry data');
+  furrySw.classList.add('furry-sw');
+  const textNote = h('div.small.muted.hidden', '✎ Text requested: text-related quality and undesired-content tags (no text, logo, signature…) are left out.');
+  const syncTextNote = () => textNote.classList.toggle('hidden', !gen.wantsText(state.gen.prompt));
+  const styleRow = h('div.style-row.hidden');
+  function syncStyles() {
+    const m = modelByKey(state.gen.modelKey);
+    const active = state.chunks.list.filter((c) => c.type === 'style' && c.active);
+    styleRow.classList.toggle('hidden', !active.length);
+    styleRow.replaceChildren(h('span.small.muted', '🎨 Styles'), ...active.map((st) => {
+      const applies = !st.models?.length || st.models.includes(m.family);
+      return h('span.chip.on' + (applies ? '' : '.off'), { title: applies ? [st.prefix, '…', st.suffix].filter(Boolean).join(' ') : `Not used with ${m.short}` },
+        st.name, h('button', { title: 'Switch off', on: { click: () => { st.active = false; saveChunkList(); syncStyles(); updateCost(); } } }, '✕'));
+    }));
+  }
   const ucPresetSel = h('select.field', { style: { width: 'auto' } });
   ucPresetSel.addEventListener('change', () => setGen({ ucPreset: ucPresetSel.value }));
   const tabs = seg([['prompt', 'Prompt'], ['uc', 'Undesired Content']], state.ui.promptTab, (v) => { setUi({ promptTab: v }); showTab(); }, '.block');
-  const promptBox = h('div.col', pPrompt.el, h('div.row.wrap', qualitySw, h('span.grow'),
+  const promptBox = h('div.col', pPrompt.el, styleRow, textNote, h('div.row.wrap', qualitySw, furrySw, h('span.grow'),
     h('button.btn.small', { title: 'Weight the selection: 1::text::  (Ctrl+B). Then hover it and scroll to change strength.', on: { mousedown: (e) => e.preventDefault(), click: () => pPrompt.wrap() } }, '::'),
     h('button.btn.small', { title: 'Browse tags', on: { click: () => openTagLibrary(pPrompt) } }, '🏷️ Tags')));
   const ucBox = h('div.col.hidden', pUc.el, h('div.row', h('span.label', 'Preset'), ucPresetSel, h('span.grow'),
@@ -57,36 +96,74 @@ export function buildSidebar(root) {
   showTab();
   const promptCard = h('div.card.col', tabs, promptBox, ucBox);
 
-  // ---------------------------------------------------------- resolution (relocated directly below the prompt)
-  const resSel = h('select.field');
-  const wInp = h('input.field.num', { type: 'number', step: 64, min: 64, max: 2048, value: g.width, style: { width: '76px' } });
-  const hInp = h('input.field.num', { type: 'number', step: 64, min: 64, max: 2048, value: g.height, style: { width: '76px' } });
-  const resInfo = h('span.small.muted');
-  resSel.append(h('option', { value: 'custom' }, 'Custom'));
-  for (const grp of RESOLUTIONS) {
-    const og = h('optgroup', { label: grp.group });
-    for (const [lbl, w, hh] of grp.items) og.append(h('option', { value: `${w}x${hh}` }, `${grp.group} ${lbl} (${w}×${hh})`));
-    resSel.append(og);
+  // ---------------------------------------------------------- resolution (directly below the prompt, laid out like NovelAI's)
+  const SHAPE_ICON = {
+    Landscape: '<svg viewBox="0 0 24 24" width="22" height="22"><rect x="3" y="7" width="18" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+    Portrait: '<svg viewBox="0 0 24 24" width="22" height="22"><rect x="7" y="3" width="10" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+    Square: '<svg viewBox="0 0 24 24" width="22" height="22"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+  };
+  const groupSel = h('select.field.res-group', ...RESOLUTIONS.map((gr) => h('option', { value: gr.group }, gr.group)), h('option', { value: 'Custom' }, 'Custom'));
+  const wInp = h('input.res-num', { type: 'number', step: 64, min: 64, max: 2048, value: g.width, 'aria-label': 'Width' });
+  const hInp = h('input.res-num', { type: 'number', step: 64, min: 64, max: 2048, value: g.height, 'aria-label': 'Height' });
+  const pill = h('div.res-pill', wInp, h('span.muted', '×'), hInp);
+  const shapeBtns = ['Landscape', 'Portrait', 'Square'].map((shape) => {
+    const b = h('button.res-shape', { type: 'button', title: shape, html: SHAPE_ICON[shape] });
+    b.addEventListener('click', () => pickShape(shape));
+    b.dataset.shape = shape;
+    return b;
+  });
+  const shapeSeg = h('div.res-shapes', ...shapeBtns);
+  const resCard = h('div.res-card',
+    h('div.row', h('b.res-title', 'Resolution'), h('span.grow'), pill),
+    h('div.row', groupSel, shapeSeg));
+  const shapeOf = (w, hh) => (w > hh ? 'Landscape' : w < hh ? 'Portrait' : 'Square');
+  function findPreset(w, hh) {
+    for (const gr of RESOLUTIONS) for (const [lbl, pw, ph] of gr.items) if (pw === w && ph === hh) return { group: gr.group, shape: lbl };
+    return null;
   }
-  resSel.addEventListener('change', () => {
-    if (resSel.value === 'custom') return;
-    const [w, hh] = resSel.value.split('x').map(Number);
-    setGen({ width: w, height: hh });
+  function pickShape(shape) {
+    const grp = RESOLUTIONS.find((x) => x.group === groupSel.value);
+    if (grp) {
+      const it = grp.items.find(([lbl]) => lbl === shape);
+      if (it) setGen({ width: it[1], height: it[2], resGroup: grp.group });
+      return;
+    }
+    // custom: flip orientation of the current size
+    const { width: w, height: hh } = state.gen;
+    if ((shape === 'Landscape' && w < hh) || (shape === 'Portrait' && w > hh)) setGen({ width: hh, height: w });
+  }
+  groupSel.addEventListener('change', () => {
+    const grp = RESOLUTIONS.find((x) => x.group === groupSel.value);
+    if (!grp) { setGen({ resGroup: 'Custom' }); syncRes(); wInp.focus(); return; }
+    const want = shapeOf(state.gen.width, state.gen.height);
+    const it = grp.items.find(([lbl]) => lbl === want) || grp.items.find(([lbl]) => lbl === 'Portrait');
+    setGen({ width: it[1], height: it[2], resGroup: grp.group });
   });
   const applyWH = () => {
     let w = snap64(+wInp.value || 832), hh = snap64(+hInp.value || 1216);
-    if (w * hh > MAX_PIXELS) { toast('That is above NovelAI\'s 3.1 MP limit.'); const s = Math.sqrt(MAX_PIXELS / (w * hh)); w = snap64(w * s - 32); hh = snap64(hh * s - 32); }
-    setGen({ width: w, height: hh });
+    if (w * hh > MAX_PIXELS) { toast('That is above NovelAI\'s 3.1 MP limit.'); const k = Math.sqrt(MAX_PIXELS / (w * hh)); w = snap64(w * k - 32); hh = snap64(hh * k - 32); }
+    const p = findPreset(w, hh);
+    setGen({ width: w, height: hh, resGroup: p ? p.group : 'Custom' });
   };
-  wInp.addEventListener('change', applyWH); hInp.addEventListener('change', applyWH);
-  const swap = h('button.icon-btn.sm', { title: 'Swap width and height', on: { click: () => setGen({ width: state.gen.height, height: state.gen.width }) } }, '⇅');
-  const resCard = h('div.card.col', h('div.row', h('span.label', 'Image size'), h('span.grow'), resInfo), resSel, h('div.row', wInp, h('span', '×'), hInp, swap));
+  for (const inp of [wInp, hInp]) {
+    inp.addEventListener('change', applyWH);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); });
+  }
   function syncRes() {
-    const key = `${state.gen.width}x${state.gen.height}`;
-    resSel.value = [...resSel.options].some((o) => o.value === key) ? key : 'custom';
-    wInp.value = state.gen.width; hInp.value = state.gen.height;
-    const mp = (state.gen.width * state.gen.height) / 1e6;
-    resInfo.textContent = `${mp.toFixed(2)} MP` + (state.gen.width * state.gen.height <= 1048576 ? ' · free size' : '');
+    const { width: w, height: hh } = state.gen;
+    const p = findPreset(w, hh);
+    const group = state.gen.resGroup === 'Custom' || !p ? 'Custom' : p.group;
+    groupSel.value = group;
+    wInp.value = w; hInp.value = hh;
+    const cur = shapeOf(w, hh);
+    const grp = RESOLUTIONS.find((x) => x.group === group);
+    for (const b of shapeBtns) {
+      b.classList.toggle('on', b.dataset.shape === cur);
+      b.disabled = grp ? !grp.items.some(([lbl]) => lbl === b.dataset.shape) : b.dataset.shape === 'Square';
+    }
+    const free = w * hh <= 1048576;
+    pill.title = `${(w * hh / 1e6).toFixed(2)} MP${free ? ' · free size on Opus' : ' · above the free size'}`;
+    pill.classList.toggle('paid', !free);
   }
 
   // ---------------------------------------------------------- base image (img2img / inpaint)
@@ -193,25 +270,29 @@ export function buildSidebar(root) {
   }
 
   root.append(head, h('div.sb-body',
-    h('div.col', h('div.row', h('span.label', 'Model'), h('span.grow'), effortRow), modelSel, capsHint),
+    h('div.col', h('div.row', h('span.label', 'Model'), h('span.grow'), usageRing, effortRow), modelSel, capsHint),
     promptCard, resCard, baseCard, secChars, secVibes, secRefs, secSettings), foot);
 
   // ---------------------------------------------------------- wiring
-  syncModel(); syncRes(); renderSettings(); renderBase(); updateCost();
+  syncModel(); syncRes(); renderSettings(); renderBase(); updateCost(); syncUsage(); syncTextNote(); syncStyles();
+  events.on('chunks', syncStyles);
   events.on('gen', (p, src) => {
-    if (p.modelKey || p.effort) { syncModel(); renderSettings(); }
-    if (p.width || p.height) syncRes();
+    if (p.modelKey || p.effort) { syncModel(); renderSettings(); syncUsage(); syncStyles(); }
+    if (p.styles) syncStyles();
+    if (p.width || p.height || p.resGroup) syncRes();
     if (p.reload) {
       pPrompt.setValue(state.gen.prompt); pUc.setValue(state.gen.uc); qualitySw.input.checked = state.gen.quality;
       syncModel(); syncRes(); renderSettings();
     }
     if (src !== 'self' && (p.steps != null || p.scale != null || p.seed != null || p.sampler)) renderSettings();
     if (p.quality != null) qualitySw.input.checked = state.gen.quality;
+    if (p.furry != null || p.reload) furrySw.input.checked = !!state.gen.furry;
+    if (p.prompt != null || p.reload) syncTextNote();
     updateCost();
   });
   events.on('settings', (p) => { if (p.showCurated != null) syncModel(); });
   events.on('base', () => { renderBase(); updateCost(); });
-  events.on('subscription', updateCost);
+  events.on('subscription', () => { updateCost(); syncUsage(); });
   events.on('running', (on) => {
     genBtn.disabled = on; cancelBtn.classList.toggle('hidden', !on); progress.classList.toggle('hidden', !on);
   });

@@ -3,12 +3,21 @@
 //  * hover a weight group and scroll the wheel to change its strength (± weightStep, default 0.05)
 //  * Ctrl+B wraps the selection (or the tag at the caret) in  1::…::
 //  * Ctrl+↑ / Ctrl+↓ change the strength of the group at the caret (wrapping first if needed)
-//  * Danbooru / e621 tag autocomplete
+//  * Danbooru / e621 tag autocomplete (plus chunks and __wildcards__)
+//  * Tag order assistant: consecutive tags of the same kind are grouped (hover shows the group),
+//    character prompts get an order check, a sort button and automatic placement of new tags
 
 import { h, clamp, isTyping } from '../util.js';
 import { state } from '../state.js';
-import { loadTags, searchTags, promptForm, displayCount } from '../tags/tags.js';
+import { loadTags, searchTags, promptForm, displayCount, loadBuckets, bucketsReady, promptUnits, BUCKETS, orderIssue, sortPrompt, placementFor } from '../tags/tags.js';
 import { fmtNum } from '../util.js';
+
+const editors = new Set();
+/** Re-render every editor (e.g. after tag data finished loading or the assistant was toggled). */
+export function refreshEditors() { for (const e of [...editors]) { if (!e.el.isConnected) { editors.delete(e); continue; } e.refresh(); } }
+let extraSuggest = null;
+/** Hook for extra autocomplete entries (chunks, wildcards): fn(query) -> [{label, insert, badge, title}] */
+export function setExtraSuggest(fn) { extraSuggest = fn; }
 
 export let lastEditor = null;
 const GROUP_START = /(-?\d+(?:\.\d+)?)::/g;
@@ -40,18 +49,54 @@ const fmtW = (w) => String(Math.round(w * 100) / 100);
 
 function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
-function highlight(text) {
+/** Tag runs: consecutive tags of the same bucket; unknown tags do not break a run. */
+function tagRuns(text) {
+  const tags = promptUnits(text).flatMap((u) => u.tags);
+  let run = -1, runBucket = null;
+  const runs = [];
+  for (const t of tags) {
+    if (!t.cls) continue;
+    if (t.cls.bucket !== runBucket) { run++; runBucket = t.cls.bucket; runs.push({ bucket: runBucket, tags: [] }); }
+    t.run = run;
+    runs[run].tags.push(t);
+  }
+  return { tags, runs };
+}
+
+function highlight(text, assist) {
   const groups = findGroups(text);
-  let html = '', p = 0;
+  const tr = assist && bucketsReady() ? tagRuns(text) : { tags: [], runs: [] };
+  const tags = tr.tags.filter((t) => t.cls);
+  // segment boundaries from weight groups and classified tags
+  const cuts = new Set([0, text.length]);
+  for (const g of groups) { cuts.add(g.start); cuts.add(g.end); }
+  for (const t of tags) { cuts.add(t.start); cuts.add(t.end); }
+  const pts = [...cuts].sort((a, b) => a - b);
+  let html = '';
   const plain = (s) => esc(s).replace(/(\{+[^{}]*\}+)/g, '<span class="br">$1</span>').replace(/(\[+[^[\]]*\]+)/g, '<span class="sq">$1</span>');
-  groups.forEach((g, gi) => {
-    html += plain(text.slice(p, g.start));
-    const k = clamp(Math.abs(g.weight - 1) * 0.6 + 0.12, 0.12, 0.7);
-    html += `<span class="w ${g.weight >= 1 ? 'up' : 'dn'}" data-gi="${gi}" style="--k:${k}">${esc(text.slice(g.start, g.end))}</span>`;
-    p = g.end;
-  });
-  html += plain(text.slice(p));
-  return html + '​\n';
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (b <= a) continue;
+    const gi = groups.findIndex((g) => a >= g.start && b <= g.end);
+    const t = tags.find((x) => a >= x.start && b <= x.end);
+    const seg = gi >= 0 || t ? esc(text.slice(a, b)) : plain(text.slice(a, b));
+    if (gi < 0 && !t) { html += seg; continue; }
+    const cls = [];
+    let style = '', data = '';
+    if (gi >= 0) {
+      const g = groups[gi];
+      cls.push('w', g.weight >= 1 ? 'up' : 'dn');
+      style += `--k:${clamp(Math.abs(g.weight - 1) * 0.6 + 0.12, 0.12, 0.7)};`;
+      data += ` data-gi="${gi}"`;
+    }
+    if (t) {
+      cls.push('tg');
+      style += `--bc:${BUCKETS[t.cls.bucket].color};`;
+      data += ` data-run="${t.run}" data-label="${esc(t.cls.label)}"`;
+    }
+    html += `<span class="${cls.join(' ')}" style="${style}"${data}>${seg}</span>`;
+  }
+  return { html: html + '\u200b\n', runs: tr.runs };
 }
 
 /** Finds the tag (comma-separated item) around position pos: {start, end} trimmed. */
@@ -65,14 +110,36 @@ function tagAt(text, pos) {
   return { start: s, end: e };
 }
 
-export function createPromptEditor({ value = '', onChange, placeholder = '', small = false, label = '' } = {}) {
+export function createPromptEditor({ value = '', onChange, placeholder = '', small = false, label = '', kind = 'other' } = {}) {
   const back = h('div.pe-back');
   const ta = h('textarea', { placeholder, spellcheck: false, rows: small ? 2 : 4, 'aria-label': label || placeholder });
-  const el = h('div.pe' + (small ? '.small' : ''), back, ta);
+  const box = h('div.pe' + (small ? '.small' : ''), back, ta);
+  const orderBar = h('div.order-bar.hidden');
+  const el = h('div.pe-wrap', box, orderBar);
   ta.value = value;
-  let tip = null, ac = null, acItems = [], acSel = 0, acRange = null;
+  let tip = null, ac = null, acItems = [], acSel = 0, acRange = null, runs = [];
+  const assist = () => state.settings.tagAssist && kind !== 'uc';
 
-  const render = () => { back.innerHTML = highlight(ta.value); back.scrollTop = ta.scrollTop; };
+  const render = () => {
+    const on = assist();
+    box.classList.toggle('assist', on);
+    const r = highlight(ta.value, on);
+    back.innerHTML = r.html; runs = r.runs;
+    back.scrollTop = ta.scrollTop;
+    renderOrderBar();
+  };
+  function renderOrderBar() {
+    const show = assist() && kind === 'character' && bucketsReady() && ta.value.trim();
+    orderBar.classList.toggle('hidden', !show);
+    if (!show) return;
+    const issue = orderIssue(ta.value);
+    const present = [...new Set(promptUnits(ta.value).map((u) => u.rank).filter((r) => r != null))].sort((a, b) => a - b);
+    orderBar.replaceChildren(
+      h('span.ob-chips', present.map((b) => h('span.ob-chip', { style: { '--bc': BUCKETS[b].color }, title: BUCKETS[b].hint }, BUCKETS[b].label))),
+      h('span.grow'),
+      issue ? h('span.ob-warn', { title: `“${issue.early.text}” (${issue.earlyBucket.label}) usually comes before “${issue.late.text}” (${issue.lateBucket.label})` }, `⚠ ${issue.earlyBucket.label} after ${issue.lateBucket.label}`) : h('span.ob-ok', '✓ in order'),
+      issue ? h('button.btn.small', { title: 'Sort into the usual order: subject, character, species, perspective, pose, action, body, attire…', on: { mousedown: (e) => e.preventDefault(), click: () => { const v = sortPrompt(ta.value); replaceRange(0, ta.value.length, v, v.length); } } }, '⇅ Sort') : null);
+  }
   const autosize = () => {
     ta.style.height = 'auto';
     ta.style.height = Math.min(Math.max(ta.scrollHeight + 2, small ? 52 : 76), innerHeight * 0.55) + 'px';
@@ -130,7 +197,7 @@ export function createPromptEditor({ value = '', onChange, placeholder = '', sma
   }
 
   // --------------------------------------------------------- wheel over a weight group
-  el.addEventListener('wheel', (e) => {
+  box.addEventListener('wheel', (e) => {
     const hit = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList?.contains('w') && back.contains(n));
     if (!hit) return;
     e.preventDefault();
@@ -141,12 +208,32 @@ export function createPromptEditor({ value = '', onChange, placeholder = '', sma
     showTip(findGroups(ta.value)[+hit.dataset.gi]?.weight ?? g.weight, e.clientX, e.clientY);
     requestAnimationFrame(() => back.querySelector(`[data-gi="${hit.dataset.gi}"]`)?.classList.add('hot'));
   }, { passive: false });
-  el.addEventListener('pointermove', (e) => {
-    const hit = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList?.contains('w') && back.contains(n));
+  box.addEventListener('pointermove', (e) => {
+    const stack = document.elementsFromPoint(e.clientX, e.clientY).filter((n) => back.contains(n));
+    const hit = stack.find((n) => n.classList?.contains('w'));
+    const tg = stack.find((n) => n.classList?.contains('tg'));
     back.querySelectorAll('.hot').forEach((n) => n !== hit && n.classList.remove('hot'));
-    if (hit) { hit.classList.add('hot'); el.title = 'Scroll to change strength (Shift = fine)'; } else el.title = '';
+    const run = tg?.dataset.run;
+    back.querySelectorAll('.run-hot').forEach((n) => { if (n.dataset.run !== run) n.classList.remove('run-hot'); });
+    if (run != null) {
+      back.querySelectorAll(`.tg[data-run="${run}"]`).forEach((n) => n.classList.add('run-hot'));
+      const r = runs[+run];
+      if (r) showGroupTip(r, e.clientX, e.clientY);
+    } else hideGroupTip();
+    if (hit) { hit.classList.add('hot'); box.title = 'Scroll to change strength (Shift = fine)'; } else box.title = '';
   });
-  el.addEventListener('pointerleave', () => back.querySelectorAll('.hot').forEach((n) => n.classList.remove('hot')));
+  box.addEventListener('pointerleave', () => { back.querySelectorAll('.hot, .run-hot').forEach((n) => n.classList.remove('hot', 'run-hot')); hideGroupTip(); });
+  let gtip = null;
+  function showGroupTip(r, x, y) {
+    if (!gtip) { gtip = h('div.pe-tip.group-tip'); document.body.append(gtip); }
+    const b = BUCKETS[r.bucket];
+    const names = r.tags.map((t) => ta.value.slice(t.start, t.end).replace(/^-?\d+(\.\d+)?::|::$/g, ''));
+    const labels = [...new Set(r.tags.map((t) => t.cls.label))];
+    gtip.replaceChildren(h('b', { style: { color: b.color } }, b.label), h('span', ` · ${labels.join(', ')}`), h('div.muted', names.join(', ')));
+    gtip.style.left = Math.min(x + 14, innerWidth - 300) + 'px';
+    gtip.style.top = y + 18 + 'px';
+  }
+  function hideGroupTip() { gtip?.remove(); gtip = null; }
 
   // --------------------------------------------------------- keys
   ta.addEventListener('keydown', (e) => {
@@ -174,6 +261,7 @@ export function createPromptEditor({ value = '', onChange, placeholder = '', sma
   ta.addEventListener('input', () => { changed(); updateAc(); });
   ta.addEventListener('scroll', () => { back.scrollTop = ta.scrollTop; });
   ta.addEventListener('focus', () => { lastEditor = api; if (state.settings.autocomplete) loadTags(); });
+  ta.addEventListener('blur', hideGroupTip);
   ta.addEventListener('blur', () => setTimeout(closeAc, 150));
   ta.addEventListener('click', () => closeAc());
 
@@ -201,7 +289,8 @@ export function createPromptEditor({ value = '', onChange, placeholder = '', sma
     const tok = currentToken();
     if (!tok || (!force && tok.q.trim().length < 2)) return closeAc();
     loadTags().then(() => {
-      acItems = searchTags(tok.q, 14);
+      const extras = extraSuggest ? extraSuggest(tok.q, ta.value.slice(Math.max(0, tok.start - 2), tok.start)) : [];
+      acItems = [...extras, ...searchTags(tok.q, 14 - Math.min(4, extras.length))];
       acRange = tok;
       acSel = 0;
       if (!acItems.length || document.activeElement !== ta) return closeAc();
@@ -212,6 +301,10 @@ export function createPromptEditor({ value = '', onChange, placeholder = '', sma
   }
   function drawAc() {
     ac.replaceChildren(...acItems.map((e, i) => {
+      if (e.extra) {
+        return h('div.ac-item.ac-extra' + (i === acSel ? '.sel' : ''), { title: e.title || '', on: { pointerdown: (ev) => { ev.preventDefault(); accept(e); } } },
+          h('span', e.label), h('span.src', e.badge), h('span.cnt', ''));
+      }
       const alias = e.a.find((a) => a.startsWith(acRange.q.trim().toLowerCase().replace(/ /g, '_')));
       return h('div.ac-item' + (i === acSel ? '.sel' : ''), {
         on: { pointerdown: (ev) => { ev.preventDefault(); accept(e); } },
@@ -233,7 +326,23 @@ export function createPromptEditor({ value = '', onChange, placeholder = '', sma
   }
   function accept(e) {
     if (!acRange) return;
+    if (e.extra) {
+      const start = e.replaceFrom != null ? acRange.start - e.replaceFrom : acRange.start;
+      const after = ta.value.slice(acRange.end);
+      const ins = e.insert + (/^\s*(,|::|\||\}|\])/.test(after) || e.noComma ? '' : ', ');
+      replaceRange(start, acRange.end, ins, start + ins.length);
+      closeAc();
+      return;
+    }
     const text = promptForm(e.n, e.c);
+    if (kind === 'character' && assist() && state.settings.tagAutoPlace && bucketsReady()) {
+      // drop the typed fragment, then put the tag where it belongs in the order
+      const without = (ta.value.slice(0, acRange.start) + ta.value.slice(acRange.end)).replace(/,\s*,/g, ',').replace(/^\s*,\s*|,\s*$/g, '');
+      replaceRange(0, ta.value.length, without);
+      closeAc();
+      placeTag(text);
+      return;
+    }
     const after = ta.value.slice(acRange.end);
     // closing a weight group / brace or an existing comma: no separator; otherwise ", "
     const ins = text + (/^\s*(,|::|\||\}|\])/.test(after) ? '' : ', ');
@@ -253,9 +362,35 @@ export function createPromptEditor({ value = '', onChange, placeholder = '', sma
       const pre = before && !/[,\n]\s*$/.test(before) ? ', ' : '';
       replaceRange(s, e, pre + text, s + pre.length + text.length);
     },
+    /** Insert one tag; in character prompts with the assistant on it goes to its place in the order. */
+    insertTag(text) {
+      if (kind === 'character' && assist() && state.settings.tagAutoPlace && bucketsReady()) placeTag(text);
+      else api.insertAtCursor(text);
+    },
     wrap: () => wrap(1),
     focus: () => ta.focus(),
+    refresh: () => { render(); },
+    kind,
   };
+  function placeTag(text) {
+    const v = ta.value;
+    const pl = placementFor(v, text);
+    if (!pl) { api.insertAtCursor(text); return; }
+    const ins = pl.before ? text + ', ' : ', ' + text;
+    const at = pl.at;
+    replaceRange(at, at, ins, at + ins.length);
+    flash(at + (pl.before ? 0 : 2), at + ins.length - (pl.before ? 2 : 0));
+  }
+  function flash(a, b) {
+    requestAnimationFrame(() => {
+      const spans = [...back.querySelectorAll('.tg')];
+      // highlight the segment that covers the new tag briefly
+      ta.setSelectionRange(b, b);
+      for (const sp of spans) if (sp.textContent && ta.value.slice(a, b).includes(sp.textContent.trim())) { sp.classList.add('placed'); setTimeout(() => sp.classList.remove('placed'), 900); }
+    });
+  }
+  editors.add(api);
+  if (state.settings.tagAssist) loadBuckets().then(() => render());
   render();
   requestAnimationFrame(autosize);
   new ResizeObserver(() => render()).observe(ta);

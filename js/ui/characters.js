@@ -31,7 +31,7 @@ export function charactersPanel(sectionEl) {
       { label: '♂ Male', fn: () => add('boy, ') },
       { label: '◇ Other', fn: () => add('') },
       { sep: true },
-      ...(state.chunks.list.length ? state.chunks.list.slice(0, 30).map((c) => ({ label: '👥 ' + c.name, fn: () => addFromChunk(c) })) : [{ label: 'No chunks saved yet', fn: () => {}, disabled: true }]),
+      ...(state.chunks.list.some((c) => c.type === 'character') ? state.chunks.list.filter((c) => c.type === 'character').slice(0, 30).map((c) => ({ label: '👤 ' + c.name, fn: () => addFromChunk(c) })) : [{ label: 'No character chunks saved yet', fn: () => {}, disabled: true }]),
     ]);
   }
 
@@ -53,12 +53,16 @@ export function charactersPanel(sectionEl) {
     nameInp.addEventListener('input', () => { c.name = nameInp.value; touchGen('characters'); renderInteractions(); });
     const en = h('input', { type: 'checkbox', checked: c.enabled, title: 'Include this character' });
     en.addEventListener('change', () => { c.enabled = en.checked; el.classList.toggle('off', !c.enabled); touchGen('characters'); });
-    const pe = createPromptEditor({ value: c.prompt, small: true, placeholder: 'Character prompt…', onChange: (v) => { c.prompt = v; touchGen('characters'); } });
-    const uc = createPromptEditor({ value: c.uc, small: true, placeholder: 'Character undesired content…', onChange: (v) => { c.uc = v; touchGen('characters'); } });
+    const pe = createPromptEditor({ kind: 'character', value: c.prompt, small: true, placeholder: 'Character prompt…', onChange: (v) => { c.prompt = v; touchGen('characters'); } });
+    const uc = createPromptEditor({ kind: 'uc', value: c.uc, small: true, placeholder: 'Character undesired content…', onChange: (v) => { c.uc = v; touchGen('characters'); } });
     const ucWrap = h('div' + (c.uc ? '' : '.hidden'), h('div.label', 'Undesired'), uc.el);
     const handle = h('span.handle', { draggable: true, title: 'Drag to reorder' }, '⠿');
     const el = h('div.char' + (c.enabled ? '' : '.off'),
-      h('div.char-head', handle, en, nameInp,
+      h('div.char-head', h('div.char-move', handle,
+        h('div.char-arrows',
+          h('button', { type: 'button', title: 'Move up', disabled: i === 0, on: { click: () => moveChar(i, -1) } }, '▲'),
+          h('button', { type: 'button', title: 'Move down', disabled: i === g.characters.length - 1, on: { click: () => moveChar(i, 1) } }, '▼'))),
+        en, nameInp,
         h('button.icon-btn.sm', { title: 'Interaction with another character', on: { click: () => editInteraction(null, c.id) } }, '⇄'),
         h('button.icon-btn.sm', { title: 'Undesired content for this character', on: { click: () => ucWrap.classList.toggle('hidden') } }, '⊘'),
         h('button.icon-btn.sm', { title: 'More', on: { click: (e) => cardMenu(e.currentTarget, c, i) } }, '⋯')),
@@ -85,12 +89,17 @@ export function charactersPanel(sectionEl) {
     const arr = state.gen.characters;
     popupMenu(anchor, [
       { label: '⧉ Duplicate', fn: () => { arr.splice(i + 1, 0, { ...c, id: uid(), name: c.name ? c.name + ' (copy)' : '' }); touchGen('characters'); render(); } },
-      { label: '👥 Save as chunk', fn: () => { state.chunks.list.push({ id: uid(), name: c.name || `Character ${i + 1}`, text: c.prompt, uc: c.uc, category: 'Characters' }); saveChunkList(); toast('Saved to Chunks.', { kind: 'ok' }); } },
-      { label: '↑ Move up', disabled: i === 0, fn: () => { [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]]; touchGen('characters'); render(); } },
-      { label: '↓ Move down', disabled: i === arr.length - 1, fn: () => { [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]]; touchGen('characters'); render(); } },
+      { label: '👥 Save as chunk', fn: () => { state.chunks.list.push({ id: uid(), type: 'character', name: c.name || `Character ${i + 1}`, prompt: c.prompt, uc: c.uc, outfits: [], category: '', created: Date.now() }); saveChunkList(); toast('Saved to Chunks.', { kind: 'ok' }); } },
       { sep: true },
       { label: '🗑 Delete', danger: true, fn: () => removeCharacter(c.id) },
     ]);
+  }
+
+  function moveChar(i, d) {
+    const arr = state.gen.characters, j = i + d;
+    if (j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    touchGen('characters'); render();
   }
 
   function removeCharacter(id) {
@@ -232,13 +241,15 @@ export function charactersPanel(sectionEl) {
     setTimeout(() => action.focus(), 50);
   }
 
-  function addFromChunk(chunk) {
+  function addFromChunk(chunk, outfit = null) {
     const max = modelByKey(state.gen.modelKey).caps.maxCharacters;
     if (state.gen.characters.length >= max) { toast(`This model allows up to ${max} characters.`); return; }
-    const c = newCharacter(chunk.text, chunk.name);
+    const base = String(chunk.prompt ?? chunk.text ?? '').trim().replace(/,\s*$/, '');
+    const c = newCharacter(outfit?.tags?.trim() ? `${base}, ${outfit.tags.trim()}` : base, chunk.name);
     c.uc = chunk.uc || '';
     state.gen.characters.push(c);
     touchGen('characters'); render();
+    toast(`Added ${chunk.name}${outfit ? ' (' + outfit.name + ')' : ''}.`, { kind: 'ok', ms: 1600 });
   }
 
   events.on('gen', (p, src) => { if (src !== 'self' && (p.modelKey || p.characters === 'reload' || p.reload || p.width || p.height)) render(); });

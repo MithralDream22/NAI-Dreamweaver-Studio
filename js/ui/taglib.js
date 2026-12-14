@@ -59,7 +59,7 @@ export async function openTagLibrary(target = null) {
 
   function insertTag(name, cat) {
     if (!editor) { toast('Click into a prompt field first, then open the Tag Library.'); return; }
-    editor.insertAtCursor(promptForm(name, cat));
+    (editor.insertTag || editor.insertAtCursor)(promptForm(name, cat));
     toast(`Added “${name.replace(/_/g, ' ')}”`, { ms: 1200 });
   }
 

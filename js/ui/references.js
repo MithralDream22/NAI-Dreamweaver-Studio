@@ -1,7 +1,7 @@
 // Vibe Transfer (two-column grid with ± buttons, from the "Vibe Transfer two-column grid" userscript)
 // and Precise Reference.
 
-import { h, clear, clamp, pickFiles, toast, promptDialog, uid } from '../util.js';
+import { h, clear, clamp, pickFiles, toast, promptDialog, uid, modal, popupMenu, confirmDialog } from '../util.js';
 import { state, events, touchGen } from '../state.js';
 import { modelByKey } from '../api/models.js';
 import { addAsset, getAsset } from '../generate.js';
@@ -17,6 +17,75 @@ async function thumbUrl(assetId) {
   return u;
 }
 
+// ------------------------------------------------------------------ saved presets (library)
+// Saved vibes keep their cached encodings, so loading one again costs no Anlas.
+
+const libKey = (kind) => 'library:' + kind;
+export async function libList(kind) { return (await db.kvGet(libKey(kind), [])) || []; }
+async function libSave(kind, arr) { await db.kvSet(libKey(kind), arr); events.emit('library', kind); }
+const VIBE_FIELDS = ['strength', 'info'], REF_FIELDS = ['type', 'strength', 'fidelity', 'preferOutfit'];
+
+async function savePreset(kind, item, suggested) {
+  const name = await promptDialog(kind === 'vibe' ? 'Save vibe as preset' : 'Save reference as preset', suggested || '');
+  if (name == null) return;
+  const arr = await libList(kind);
+  const fields = kind === 'vibe' ? VIBE_FIELDS : REF_FIELDS;
+  arr.unshift({ id: uid(), name: name.trim() || 'Preset', assetId: item.assetId, labels: [], created: Date.now(), ...Object.fromEntries(fields.map((f) => [f, item[f]])) });
+  await libSave(kind, arr);
+  toast('Saved to the library.', { kind: 'ok' });
+}
+
+/** Library dialog: pick saved presets to add. */
+export async function openLibrary(kind) {
+  const isVibe = kind === 'vibe';
+  const search = h('input.field', { placeholder: 'Search by name or label…' });
+  const grid = h('div.lib-grid');
+  const draw = async () => {
+    const arr = await libList(kind);
+    const q = search.value.trim().toLowerCase();
+    clear(grid);
+    const items = arr.filter((p) => !q || p.name.toLowerCase().includes(q) || p.labels?.some((l) => l.toLowerCase().includes(q)));
+    if (!items.length) grid.append(h('p.muted', { style: { gridColumn: '1 / -1' } }, arr.length ? 'No matches.' : `No saved ${isVibe ? 'vibes' : 'references'} yet. Use ☆ on a ${isVibe ? 'vibe' : 'reference'} to save it here.`));
+    for (const p of items) {
+      const img = h('img', { alt: '' });
+      thumbUrl(p.assetId).then((u) => { img.src = u; });
+      const meta = isVibe ? `Info ${(+p.info).toFixed(2)} · Str ${(+p.strength).toFixed(2)}` : `${({ character: 'Character', style: 'Style', 'character&style': 'Character & Style', costume: 'Outfit' })[p.type] || p.type} · ${(+p.strength).toFixed(2)}`;
+      const card = h('div.lib-card', img,
+        h('div.lib-name', p.name), h('div.small.muted', meta),
+        p.labels?.length ? h('div.lib-labels', p.labels.map((l) => h('span.chip', l))) : null,
+        h('div.row', h('button.btn.small.primary', { on: { click: () => { addFromPreset(kind, p); toast(`Added “${p.name}”.`, { kind: 'ok', ms: 1400 }); } } }, '＋ Add'),
+          h('span.grow'),
+          h('button.icon-btn.sm', {
+            title: 'More', on: {
+              click: (e) => popupMenu(e.currentTarget, [
+                { label: 'Rename', fn: async () => { const n = await promptDialog('Name', p.name); if (n) { p.name = n; await libSave(kind, arr); draw(); } } },
+                { label: 'Labels…', fn: async () => { const n = await promptDialog('Labels (comma separated)', (p.labels || []).join(', ')); if (n != null) { p.labels = n.split(',').map((x) => x.trim()).filter(Boolean); await libSave(kind, arr); draw(); } } },
+                { label: 'Delete', danger: true, fn: async () => { if (await confirmDialog(`Delete preset “${p.name}”?`, 'Delete', true)) { await libSave(kind, arr.filter((x) => x !== p)); draw(); } } },
+              ]),
+            },
+          }, '⋯')));
+      grid.append(card);
+    }
+  };
+  search.addEventListener('input', draw);
+  modal(isVibe ? 'Vibe library' : 'Precise Reference library', [h('div.row', search,
+    h('button.btn.small', { title: 'Save every current item that is not saved yet', on: { click: async () => {
+      const arr = await libList(kind);
+      const cur = isVibe ? state.gen.vibes : state.gen.refs;
+      let n = 0;
+      for (const it of cur) if (!arr.some((p) => p.assetId === it.assetId)) { arr.unshift({ id: uid(), name: it.name || (isVibe ? 'Vibe' : 'Reference'), assetId: it.assetId, labels: [], created: Date.now(), ...Object.fromEntries((isVibe ? VIBE_FIELDS : REF_FIELDS).map((f) => [f, it[f]])) }); n++; }
+      await libSave(kind, arr); draw(); toast(`Saved ${n} item(s).`);
+    } } }, '☆ Save all current')), grid], { wide: true });
+  draw();
+}
+
+function addFromPreset(kind, p) {
+  if (kind === 'vibe') state.gen.vibes.push({ id: uid(), assetId: p.assetId, name: p.name, strength: p.strength ?? 0.6, info: p.info ?? 1, enabled: true });
+  else state.gen.refs.push({ id: uid(), assetId: p.assetId, name: p.name, type: p.type || 'character', strength: p.strength ?? 0.6, fidelity: p.fidelity ?? 1, preferOutfit: p.preferOutfit ?? null, enabled: true });
+  touchGen(kind === 'vibe' ? 'vibes' : 'refs');
+  events.emit('gen', { reload: true });
+}
+
 async function filesFromDrop(files, historyId) {
   if (historyId) { const r = await db.get('images', historyId); return r ? [r.blob] : []; }
   return files || [];
@@ -30,7 +99,11 @@ export function vibesPanel(sectionEl) {
   const grid = h('div.vgrid');
   const drop = h('div.drop-hint', { on: { click: async () => add(await pickFiles('image/*', true)) } }, 'Drop images here or click to add vibes');
   dropZone(drop, async (files, hid) => add(await filesFromDrop(files, hid)));
-  root.append(note, grid, drop);
+  const libBtn = h('button.btn.small', { on: { click: () => openLibrary('vibe') } }, '📚 Library');
+  root.append(note, grid, h('div.row', h('div.grow', drop), libBtn));
+  let saved = new Set();
+  const refreshSaved = async () => { saved = new Set((await libList('vibe')).map((p) => p.assetId)); libBtn.textContent = `📚 Library (${saved.size})`; render(); };
+  events.on('library', (k) => { if (k === 'vibe') refreshSaved(); });
 
   async function add(blobs) {
     for (const b of blobs) {
@@ -66,13 +139,14 @@ export function vibesPanel(sectionEl) {
         name, img,
         stepRow('Info', v, 'info', 0.01, 1),
         stepRow('Str', v, 'strength', -1, 1),
-        h('div.vtop', h('button.icon-btn.sm', { title: 'Remove', on: { click: () => { state.gen.vibes = state.gen.vibes.filter((x) => x !== v); touchGen('vibes'); render(); } } }, '✕'), toggle)));
+        h('div.vtop', h('button.icon-btn.sm', { title: 'Remove', on: { click: () => { state.gen.vibes = state.gen.vibes.filter((x) => x !== v); touchGen('vibes'); render(); } } }, '✕'),
+          h('button.icon-btn.sm', { title: saved.has(v.assetId) ? 'Saved in the library' : 'Save as preset', on: { click: () => savePreset('vibe', v, v.name) } }, saved.has(v.assetId) ? '★' : '☆'), toggle)));
     }
     sectionEl.setCount?.(state.gen.vibes.filter((v) => v.enabled).length || '');
   }
   events.on('gen', (p) => { if (p.modelKey || p.refs || p.reload) render(); });
   events.on('addVibeBlob', (b) => { add([b]); sectionEl.classList.remove('closed'); });
-  render();
+  refreshSaved();
   return root;
 }
 
@@ -86,7 +160,11 @@ export function refsPanel(sectionEl) {
   const list = h('div.col');
   const drop = h('div.drop-hint', { on: { click: async () => add(await pickFiles('image/*', true)) } }, 'Drop an image here or click to add a Precise Reference');
   dropZone(drop, async (files, hid) => add(await filesFromDrop(files, hid)));
-  root.append(note, list, drop);
+  const libBtn = h('button.btn.small', { on: { click: () => openLibrary('ref') } }, '📚 Library');
+  root.append(note, list, h('div.row', h('div.grow', drop), libBtn));
+  let saved = new Set();
+  const refreshSaved = async () => { saved = new Set((await libList('ref')).map((p) => p.assetId)); libBtn.textContent = `📚 Library (${saved.size})`; render(); };
+  events.on('library', (k) => { if (k === 'ref') refreshSaved(); });
 
   async function add(blobs) {
     for (const b of blobs) {
@@ -115,6 +193,7 @@ export function refsPanel(sectionEl) {
       list.append(h('div.char' + (r.enabled ? '' : '.off'),
         h('div.char-head', img, h('div.col.grow', h('div.row', typeSel,
           h('button.vtoggle' + (r.enabled ? '.on' : ''), { title: 'Active', on: { click: () => { r.enabled = !r.enabled; touchGen('refs'); render(); events.emit('gen', { refs: true }); } } }),
+          h('button.icon-btn.sm', { title: saved.has(r.assetId) ? 'Saved in the library' : 'Save as preset', on: { click: () => savePreset('ref', r, r.name) } }, saved.has(r.assetId) ? '★' : '☆'),
           h('button.icon-btn.sm', { title: 'Remove', on: { click: () => { state.gen.refs = state.gen.refs.filter((x) => x !== r); touchGen('refs'); render(); } } }, '✕')),
         strength, fid, outfit))));
     }
@@ -122,6 +201,6 @@ export function refsPanel(sectionEl) {
   }
   events.on('gen', (p) => { if (p.modelKey || p.reload) render(); });
   events.on('addRefBlob', (b) => { add([b]); sectionEl.classList.remove('closed'); });
-  render();
+  refreshSaved();
   return root;
 }

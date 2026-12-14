@@ -26,7 +26,7 @@ FOSS has had an ergonomics problem for decades: the code underneath is solid, bu
 
 | Project | Author(s) | License | Support / donate |
 |---|---|---|---|
-| [NAIWeaver](https://github.com/ststoryweaver/NAIWeaver) — reference for the NovelAI API: request builder, model capability table, Precise Reference processing, Interactions editor, Enhance "Max" | ststoryweaver and NAIWeaver contributors | MIT | [GitHub](https://github.com/ststoryweaver/NAIWeaver) (star / contribute) |
+| [NAIWeaver](https://github.com/ststoryweaver/NAIWeaver) — reference for the NovelAI API: request builder, model capability table, Precise Reference processing, Interactions editor, Enhance "Max", the Opus V5 usage battery, furry mode, prompt styles, wildcards, character presets and the saved reference library | ststoryweaver and NAIWeaver contributors | MIT | [GitHub](https://github.com/ststoryweaver/NAIWeaver) (star / contribute) |
 | [NovelAI Creative Studio](https://github.com/MithralDream22/NovelAiCreativeStudio) — Core, Brushworks, Layers, Text & Shapes, Recomposite, Motion & Impact FX, Character Chunks, Relocate Resolution Controls, Vibe Transfer two-column grid | MithralDream22 | GPL-3.0 | — |
 | [TrueScribe](https://github.com/MithralDream22/TrueScribe) — the nine themes (gradients and star backdrop) | MithralDream22 | MIT | — |
 | [Danbooru](https://danbooru.donmai.us) — tag list, aliases, tag-group wiki structure and tag wikis (fetched live) | Danbooru contributors | Wiki text CC BY-SA 4.0 | [Upgrade your account](https://danbooru.donmai.us/upgrade) |
@@ -78,14 +78,19 @@ NovelAI's image API allows requests from any web page, so no proxy is needed.
 
 ### Generation (laid out like the NovelAI website)
 
+- **Look:** opens in the NovelAI-inspired *NovelAI Night* theme (deep navy, pale gold). The nine TrueScribe themes are in Settings.
 - **Models:** NAI Diffusion **V5 Full**, **V4.5 Full** and **V4 Full**. Curated models are hidden unless you switch on *Settings → Show Curated models*.
 - **V5 Full effort:** High (the normal model) or Medium (the distilled 14-step model, about 42% cheaper). Medium fixes steps, sampler and the Heavy undesired-content preset, as NovelAI does.
+- **Opus V5 allowance:** with a V5 model selected, a small ring next to the effort toggle empties as your Opus V5 allowance is used, with the percentage beside it. Hover it for the approximate images left and the daily refill.
+- **🐾 Furry mode:** starts every prompt with `fur dataset`. When you load settings from an image whose prompt contains `fur dataset`, that tag is not copied into your prompt; furry mode is switched on instead.
+- **Text-aware presets:** when the prompt asks for text (`text`, `english text`, `holding a sign with text`, V5 `teXt:` …), text-related tags such as `no text`, `logo`, `signature` and `watermark` are left out of the quality tags and the undesired-content preset, so they don't fight what you asked for. A note under the prompt says when this is happening.
 - **Prompt / Undesired Content** tabs, quality tags, UC presets per model.
-- **Image size directly below the prompt** (from *Relocate Resolution Controls*): all NovelAI presets plus custom sizes (snapped to 64, capped at 3.1 MP), with the free-size hint.
-- **Characters:** up to 6 (V4/V4.5) or 32 (V5), reorder by dragging, per-character undesired content, positions on the 5×5 grid (V4/V4.5) or freely on a pad (V5), "AI's choice" or manual.
+- **Resolution directly below the prompt**, laid out like NovelAI's: the size group (Normal, Large, Wallpaper, Small, Custom) and landscape / portrait / square buttons, with the width × height you can type into. Sizes above the free size turn orange.
+- **Characters:** up to 6 (V4/V4.5) or 32 (V5), reorder with the ▲ ▼ buttons or by dragging ⠿, per-character undesired content, positions on the 5×5 grid (V4/V4.5) or freely on a pad (V5), "AI's choice" or manual.
 - **Interactions editor** (after NAIWeaver): pick an action tag (with autocomplete), Source → Target or Mutual, any number of characters on each side. The dialog shows exactly what is sent (`source#hug`, `target#hug`, `mutual#…`).
 - **Vibe Transfer** in a two-column grid with **− / +** buttons for Information and Strength (±0.05, Shift ±0.01), a big yellow on/off toggle and a small delete button (from *Vibe Transfer two-column grid*). Encodings are cached, so each vibe is encoded once per model and setting.
 - **Precise Reference:** Character / Style / Character & Style / Outfit (V5), strength, fidelity (V4.5), "prefer same outfit" (V5).
+- **Reference and vibe presets:** ☆ on any vibe or reference saves it, with its settings, to a 📚 Library you can search, label and add from. Saved vibes keep their encodings, so using one again costs no Anlas.
 - **Image settings:** steps, guidance, rescale, seed (random / reuse last), sampler, noise schedule, Variety+, transparent background (V5).
 - **Cost on the button:** free, uses the V5 allowance, or the Anlas estimate (NovelAI's own formula).
 - **History** on the right: favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and seed back.
@@ -98,6 +103,16 @@ NovelAI's image API allows requests from any web page, so no proxy is needed.
 - Weighted parts are tinted warm (stronger) or cool (weaker); `{ }` and `[ ]` are highlighted too.
 - **Autocomplete** from ~40,000 Danbooru and ~51,000 e621 tags with post counts and aliases (typing an alias finds the real tag). Artist tags are inserted as `artist:name`. Choose the sources in Settings.
 
+### Tag order assistant
+
+On by default (Settings → Prompt editor):
+
+- **Related tags stand out together.** Tags are recognised as subject, character, species, perspective, pose, action, body, attire, object, scene or style, using the Danbooru and e621 tag-group wikis. Each tag gets a faint underline in its group's colour. Hovering one highlights the whole run of neighbouring tags from the same group and shows a tooltip such as *Body · Hair style, Eyes, Expression*. Tags the assistant doesn't recognise don't break a run.
+- **Character prompts get an order check** for the usual order: boy / girl → character tags from existing series → species → perspective → pose → action → body (appearance, genitals, expression, hair, eyes…) → attire → the rest. A small bar under each character prompt shows the groups present and either *✓ in order* or what is out of place, with **⇅ Sort** to fix it. Weighted groups and a `text:` block stay intact.
+- **New tags land in the right place.** In character prompts, a tag picked from autocomplete or the Tag Library is inserted where its group belongs instead of at the caret. You can turn this off on its own.
+
+The main prompt has no fixed order, so it only gets the grouping.
+
 ### Tag Library (🏷️)
 
 - The **tag group wikis of both sites** — [Danbooru tag groups](https://danbooru.donmai.us/wiki_pages/tag_groups) and the [e621 tag group index](https://e621.net/wiki_pages/1671) — with the same categories and headings, ~200 Danbooru and ~60 e621 group pages bundled for offline use.
@@ -107,7 +122,14 @@ NovelAI's image API allows requests from any web page, so no proxy is needed.
 
 ### Chunks (👥)
 
-From *Character Chunks*: a floating panel of saved prompt pieces with categories and search. **👤+** adds a chunk as a new character (name and prompt filled in), **⤵** inserts it at the caret, or drag a row into any prompt field. Save a character as a chunk from its ⋯ menu. Import / export as JSON.
+Grown from *Character Chunks* into a drawer with four kinds of reusable pieces (after NAIWeaver's presets, styles and wildcards):
+
+- **👤 Characters:** prompt, undesired content, optional **outfits** and a thumbnail taken from the current image. **👤+ Add** adds the character; clicking an outfit adds the character wearing it. Save any sidebar character from its ⋯ menu.
+- **✂️ Snippets:** any prompt text, inserted with ⤵ or dragged into a prompt.
+- **🎨 Styles:** a prefix, suffix and negative wrapped around every generation while active, optionally limited to V5, V4.5 or V4. Active styles show as chips under the prompt.
+- **🎲 Wildcards:** write `__name__` in any prompt (main, character or undesired content). Each generation replaces it with one line, picked at random, in order, or shuffled without repeats; wildcards can nest. The resolved prompt is stored with the image, so Enhance and ♻️ reuse what was actually sent.
+
+Cards show the tags coloured by group, can be pinned ★, filtered by category, searched and reordered by dragging. Typing a chunk's name in a prompt suggests it in autocomplete, and typing `__` suggests wildcards. Import / export as JSON (`.txt` files import as wildcards).
 
 ### Enhance (upscale)
 
@@ -120,6 +142,7 @@ Open any image with **🎨 Canvas**. The canvas is a full painting workspace, an
 - **Q** switches the brush between painting the **image** and painting the **mask**, keeping the brush, size and settings. Or switch on **"Also add strokes to the mask"** to paint and mark the area for regeneration in a single stroke.
 - The mask panel (Show/Hide with **H**, Invert, All, Clear, overlay colour and opacity) is under every tool. Selections can be sent to the mask (**🎭 → Mask**) and the mask turned into a selection.
 - The bottom bar generates straight from the canvas: **Img2Img** when there is no mask, **Inpaint** when there is (strength, noise / colour correct). The result replaces the canvas, and the previous version becomes the **Recomposite** snapshot so you can paint back parts you preferred.
+- **👥 Positions** shows every enabled character as a numbered marker on the image. Drag the markers to place the characters: freely on V5, snapped to the 5×5 grid on V4 / V4.5. Switch between AI's choice and manual from the same box. The sidebar's per-character position boxes stay in sync.
 - **🖼️ Use as base** sends the canvas (and mask) to the sidebar's Image2Image card; **💾 Save** stores it in history.
 
 Tools (ported from the Creative Studio userscripts):
@@ -175,6 +198,7 @@ Clearing the site data for the page removes all of it. *Settings → Export sett
 python3 tools/build_tag_data.py            # everything (about 10 minutes, rate-limited)
 python3 tools/build_tag_data.py --groups-only
 python3 tools/build_tag_data.py --tags-only e621
+python3 tools/build_tag_buckets.py        # tag-order groups from the tag-group data (no network)
 ```
 
 Single group pages can also be refreshed from inside the Tag Library.
@@ -190,11 +214,12 @@ js/state.js           settings + current generation state (localStorage)
 js/db.js              IndexedDB wrapper
 js/themes.js          TrueScribe themes and backdrop
 js/generate.js        jobs, Enhance, Director Tools, history, vibe / reference processing
+js/chunkEngine.js     styles and wildcards applied at generation time
 js/api/               NovelAI client, model table, request builder
 js/ui/                sidebar, prompt editor, characters & interactions, references, stage & history,
                       settings, chunks, tag library, widgets
 js/editor/            canvas editor (shell, brush, select, transform, layers, text & shapes, FX,
                       recomposite, guides, stamps, extend)
 js/tags/tags.js       tag search, wiki fetching, tag-group parsing
-tools/build_tag_data.py
+tools/build_tag_data.py, tools/build_tag_buckets.py
 ```

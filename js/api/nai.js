@@ -132,7 +132,8 @@ export async function getSubscription() {
         tier: j.tier ?? 0,
         active: !!j.active,
         anlas: (steps.fixedTrainingStepsLeft || 0) + (steps.purchasedTrainingSteps || 0),
-        usage: j.usage || null,
+        // Opus V5 allowance: {percent 0-100, isNegative, timeUntilNextPercent (s)}
+        usage: j.usage && typeof j.usage.percent === 'number' ? { percent: j.usage.percent, isNegative: !!j.usage.isNegative, secondsPerPercent: +j.usage.timeUntilNextPercent || 0 } : null,
         isOpus: (j.tier ?? 0) >= 3,
       };
     } catch { /* try next host */ }

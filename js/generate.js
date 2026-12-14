@@ -8,6 +8,7 @@ import { buildBody } from './api/request.js';
 import * as nai from './api/nai.js';
 import * as db from './db.js';
 import { readNaiMeta } from './png.js';
+import { resolvePrompts } from './chunkEngine.js';
 import {
   uid, blobToCanvas, canvasToBlob, canvasToBase64, blobToBase64, thumbBlob, makeCanvas, resizeCanvas, toast,
   downloadBlob, bus,
@@ -151,31 +152,57 @@ async function directorPayload(model) {
 
 // ------------------------------------------------------------------ job assembly
 
-export function promptParts(g = state.gen) {
-  const model = modelByKey(g.modelKey);
-  const q = model.quality.find((x) => x.id === g.qualityId) || model.quality[0];
-  const medium = model.effort && g.effort === 'medium';
-  const presetId = medium ? 'heavy' : g.ucPreset;
-  const preset = model.uc.find((u) => u.id === presetId) || model.uc[0];
-  const prompt = g.quality && q?.suffix ? (g.prompt.trim() ? g.prompt.trim().replace(/,\s*$/, '') + ', ' : '') + q.suffix : g.prompt;
-  const uc = [preset?.text, g.uc].filter((s) => s && s.trim()).join(', ');
-  return { model, prompt, uc, ucPresetText: preset?.text || '', medium };
+/** True when the prompt asks for visible text ("text", "english text", "teXt: …", but not "no text"). */
+export function wantsText(prompt) {
+  return /\btext\b/i.test(String(prompt || '').replace(/\bno[\s_]+text\b/gi, ''));
+}
+const TEXT_TAG = /\b(text|logo|signature|watermarks?|username|artist[\s_]name|dated|web[\s_]address)\b/i;
+/** Drop text-related tags from a comma-separated preset string. */
+export function withoutTextTags(list) {
+  return String(list || '').split(',').map((t) => t.trim()).filter((t) => t && !TEXT_TAG.test(t)).join(', ');
 }
 
-export function activeCharacters(g = state.gen) {
-  const chars = g.characters.filter((c) => c.enabled && (c.prompt.trim() || c.uc.trim()));
+/**
+ * Final base prompt / UC strings: furry prefix, quality tags, UC preset, and text-aware filtering.
+ * raw = {prompt, uc} already expanded (styles, wildcards).
+ */
+export function assemble(model, raw, { quality = true, qualityId = 'standard', ucPresetId = 'heavy', medium = false, furry = false } = {}) {
+  const q = model.quality.find((x) => x.id === qualityId) || model.quality[0];
+  const preset = model.uc.find((u) => u.id === (medium ? 'heavy' : ucPresetId)) || model.uc[0];
+  const text = wantsText(raw.prompt);
+  const suffix = text ? withoutTextTags(q?.suffix) : (q?.suffix || '');
+  const presetText = text ? withoutTextTags(preset?.text) : (preset?.text || '');
+  let body = String(raw.prompt || '').trim().replace(/,\s*$/, '');
+  if (furry && !/^\s*fur dataset\b/i.test(body)) body = 'fur dataset' + (body ? ', ' + body : '');
+  const prompt = quality && suffix ? (body ? body + ', ' : '') + suffix : body;
+  const uc = [presetText, raw.uc].filter((x) => x && x.trim()).join(', ');
+  return { prompt, uc, ucPresetText: presetText, textMode: text };
+}
+
+export function promptParts(g = state.gen, opts = {}) {
+  const model = modelByKey(g.modelKey);
+  const medium = model.effort && g.effort === 'medium';
+  const raw = resolvePrompts(g, opts);
+  const a = assemble(model, raw, { quality: g.quality, qualityId: g.qualityId, ucPresetId: g.ucPreset, medium, furry: g.furry });
+  return { model, ...a, medium, raw };
+}
+
+/** Enabled characters (with resolved prompts when given) and interactions mapped to indices. */
+export function activeCharacters(g = state.gen, resolved = null) {
+  const text = (c) => resolved?.get(c.id) || c;
+  const chars = g.characters.filter((c) => c.enabled && (text(c).prompt.trim() || text(c).uc.trim()));
   const idx = new Map(chars.map((c, i) => [c.id, i]));
   const interactions = g.interactions
     .map((it) => ({ ...it, sources: it.sources.map((id) => idx.get(id)).filter((i) => i != null), targets: it.targets.map((id) => idx.get(id)).filter((i) => i != null) }))
     .filter((it) => it.action.trim() && it.sources.length && (it.type === 'mutual' ? it.sources.length + it.targets.length >= 2 : it.targets.length));
-  return { chars: chars.map((c) => ({ prompt: c.prompt, uc: c.uc, center: { x: c.x, y: c.y } })), interactions };
+  return { chars: chars.map((c) => ({ prompt: text(c).prompt, uc: text(c).uc, center: { x: c.x, y: c.y } })), interactions };
 }
 
 export function randomSeed() { return Math.floor(Math.random() * 4294967295); }
 
 export function costEstimate() {
   const g = state.gen;
-  const { model, medium } = promptParts(g);
+  const { model, medium } = promptParts(g, { dry: true });
   const sub = lastSubscription;
   let w = g.width, h = g.height, strength = 1;
   if (base.canvas) { w = snap64(base.canvas.width); h = snap64(base.canvas.height); strength = g.i2i.strength; }
@@ -209,7 +236,7 @@ export async function generate(opts = {}) {
   const g = state.gen;
   const parts = promptParts(g);
   const { model } = parts;
-  const { chars, interactions } = activeCharacters(g);
+  const { chars, interactions } = activeCharacters(g, parts.raw.chars);
   const seed = g.seed === '' || g.seed == null ? randomSeed() : Number(g.seed) >>> 0;
 
   let action = opts.action || 'generate';
@@ -252,7 +279,8 @@ export async function generate(opts = {}) {
     const blob = await nai.generateImage(body, ac.signal);
     const rec = await saveResult(blob, {
       kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: g.effort, seed,
-      prompt: g.prompt, uc: g.uc, quality: g.quality, ucPreset: g.ucPreset,
+      prompt: g.prompt, uc: g.uc, quality: g.quality, ucPreset: g.ucPreset, furry: g.furry,
+      resolved: { prompt: parts.raw.prompt, uc: parts.raw.uc, characters: Object.fromEntries(parts.raw.chars) }, styles: parts.raw.styles,
       characters: g.characters.map((c) => ({ ...c })), interactions: g.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] })),
       steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule, cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus,
       width, height, strength: job.strength, noise: job.noise, sourceId: base.sourceId,
@@ -296,16 +324,15 @@ export async function enhance(src, meta = null) {
   const m = meta || {};
   const g = state.gen;
   const model = plan.model;
-  const q = model.quality[0];
-  const presetId = m.ucPreset || g.ucPreset;
-  const preset = model.uc.find((u) => u.id === presetId) || model.uc[0];
+  const r = m.resolved || { prompt: m.prompt ?? g.prompt, uc: m.uc ?? g.uc };
   const rawPrompt = m.prompt ?? g.prompt;
-  const useQuality = m.quality ?? g.quality;
-  const prompt = useQuality ? (rawPrompt.trim() ? rawPrompt.trim().replace(/,\s*$/, '') + ', ' : '') + q.suffix : rawPrompt;
-  const uc = [preset?.text, m.uc ?? g.uc].filter((s) => s && s.trim()).join(', ');
+  const assembled = assemble(model, r, { quality: m.quality ?? g.quality, ucPresetId: m.ucPreset || g.ucPreset, furry: m.furry ?? g.furry });
+  const prompt = assembled.prompt, uc = assembled.uc;
+  const preset = { text: assembled.ucPresetText };
   const charsSrc = m.characters || g.characters;
   const ixSrc = m.interactions || g.interactions;
-  const { chars, interactions } = activeCharacters({ characters: charsSrc, interactions: ixSrc });
+  const resolvedChars = m.resolved?.characters ? new Map(Object.entries(m.resolved.characters)) : null;
+  const { chars, interactions } = activeCharacters({ characters: charsSrc, interactions: ixSrc }, resolvedChars);
 
   const sized = (canvas.width === plan.reqW && canvas.height === plan.reqH) ? canvas : resizeCanvas(canvas, plan.reqW, plan.reqH);
   const flat = makeCanvas(plan.reqW, plan.reqH);
@@ -395,10 +422,16 @@ export function naiMetaToOurs(c) {
     }
   });
   return {
-    prompt: v4?.base_caption ?? c.prompt ?? '', uc: v4n?.base_caption ?? c.uc ?? '', quality: false, ucPreset: 'none',
+    ...stripFur(v4?.base_caption ?? c.prompt ?? ''), uc: v4n?.base_caption ?? c.uc ?? '', quality: false, ucPreset: 'none',
     seed: c.seed, steps: c.steps, scale: c.scale, sampler: c.sampler, noiseSchedule: c.noise_schedule, cfgRescale: c.cfg_rescale,
     width: c.width, height: c.height, characters: chars, interactions, model: c.request_type || c._source,
   };
+}
+/** "fur dataset" is not imported as a tag: it switches furry mode on instead. */
+function stripFur(prompt) {
+  const parts = String(prompt).split(',');
+  const kept = parts.filter((t) => !/^\s*\{*\s*fur[\s_]dataset\s*\}*\s*$/i.test(t));
+  return { prompt: kept.join(',').replace(/^\s*,\s*/, '').trim(), furry: kept.length !== parts.length };
 }
 const stripIx = (s) => String(s || '').replace(/(source|target|mutual)#[^,]+,\s*/g, '');
 

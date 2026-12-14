@@ -3,7 +3,8 @@
 // (Core, Brushworks, Layers, Text & Shapes, Recomposite, Motion & Impact FX) to a native canvas.
 
 import { h, clear, toast, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter } from '../util.js';
-import { state, events, setSettings, setGen } from '../state.js';
+import { state, events, setSettings, setGen, touchGen } from '../state.js';
+import { modelByKey } from '../api/models.js';
 import * as gen from '../generate.js';
 import { slider, switchEl, seg } from '../ui/widgets.js';
 
@@ -256,6 +257,7 @@ function draw() {
   // tool overlays and guides (doc coords)
   E.tool?.drawOverlay?.(x);
   guides.draw(x);
+  if (E.charPos) drawCharMarkers(x);
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
   E.tool?.drawScreen?.(x);
   // document border
@@ -319,6 +321,10 @@ function onPointerDown(e) {
     return;
   }
   if (e.button === 2) return;
+  if (E.charPos) {
+    const hit = markerAt(E.toDoc(e));
+    if (hit) { e.preventDefault(); viewCv.setPointerCapture(e.pointerId); markerDrag = { c: hit, id: e.pointerId }; return; }
+  }
   if (!E.tool) return;
   e.preventDefault();
   viewCv.setPointerCapture(e.pointerId);
@@ -341,6 +347,14 @@ function onPointerMove(e) {
     pinch = { d, cx, cy };
     return;
   }
+  if (markerDrag && markerDrag.id === e.pointerId) {
+    const p = E.toDoc(e);
+    markerDrag.c.x = +clamp(p.x / E.doc.w, 0, 1).toFixed(3);
+    markerDrag.c.y = +clamp(p.y / E.doc.h, 0, 1).toFixed(3);
+    E.requestDraw();
+    return;
+  }
+  if (E.charPos && !toolPointer && markerAt(E.toDoc(e))) viewEl.style.cursor = 'grab';
   if (pan) {
     E.view.panX = pan.px + e.clientX - pan.x;
     E.view.panY = pan.py + e.clientY - pan.y;
@@ -359,6 +373,16 @@ function onPointerMove(e) {
 }
 function onPointerUp(e) {
   pointers.delete(e.pointerId);
+  if (markerDrag && markerDrag.id === e.pointerId) {
+    const c = markerDrag.c;
+    markerDrag = null;
+    if (!modelByKey(state.gen.modelKey).caps.freeformPosition) { c.x = snapCell(c.x); c.y = snapCell(c.y); }
+    if (!state.gen.useCoords) { state.gen.useCoords = true; renderPosBox(); }
+    touchGen('characters');
+    events.emit('gen', { characters: 'reload' });
+    E.requestDraw();
+    return;
+  }
   if (pinch && pointers.size < 2) { pinch = null; return; }
   if (pan) { pan = null; return; }
   if (toolPointer === e.pointerId) {
@@ -401,6 +425,67 @@ function onKey(e) {
   if (map[k] && E.tool?.id !== map[k]) { setTool(map[k]); if (k === 'w') E.emit('selectShape', 'wand'); if (k === 'm') E.emit('selectShape', 'rect'); return; }
   if (k === 'b' && E.tool?.id !== 'brush') { setTool('brush'); return; }
 }
+
+// ------------------------------------------------------------------ character positions on the canvas
+
+let markerDrag = null, posBox = null;
+const MARKER_COLORS = ['#ff8fb1', '#66d9e8', '#ffd479', '#8ce99a', '#d0a2ff', '#ff9f80', '#91a7ff', '#ffb0d8'];
+const snapCell = (v) => +Math.min(0.9, Math.max(0.1, Math.round((v - 0.1) / 0.2) * 0.2 + 0.1)).toFixed(1);
+const posChars = () => state.gen.characters.filter((c) => c.enabled);
+function markerAt(p) {
+  const r = 16 / E.view.zoom;
+  return [...posChars()].reverse().find((c) => Math.hypot(c.x * E.doc.w - p.x, c.y * E.doc.h - p.y) <= r) || null;
+}
+function drawCharMarkers(x) {
+  const z = E.view.zoom, W = E.doc.w, H = E.doc.h;
+  const free = modelByKey(state.gen.modelKey).caps.freeformPosition;
+  x.save();
+  if (!free) {
+    x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 1 / z; x.setLineDash([4 / z, 4 / z]);
+    x.beginPath();
+    for (let i = 1; i < 5; i++) { x.moveTo((W * i) / 5, 0); x.lineTo((W * i) / 5, H); x.moveTo(0, (H * i) / 5); x.lineTo(W, (H * i) / 5); }
+    x.stroke(); x.setLineDash([]);
+  }
+  const auto = !state.gen.useCoords;
+  state.gen.characters.forEach((c, i) => {
+    if (!c.enabled) return;
+    const cx = c.x * W, cy = c.y * H, r = 14 / z;
+    x.globalAlpha = auto ? 0.55 : 1;
+    x.fillStyle = MARKER_COLORS[i % MARKER_COLORS.length];
+    x.strokeStyle = '#000'; x.lineWidth = 2 / z;
+    x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.fill(); x.stroke();
+    x.fillStyle = '#111'; x.font = `700 ${12 / z}px system-ui`; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(String(i + 1), cx, cy);
+    const label = (c.name || `Character ${i + 1}`).slice(0, 24);
+    x.font = `600 ${12 / z}px system-ui`;
+    const tw = x.measureText(label).width + 10 / z;
+    x.fillStyle = 'rgba(0,0,0,.65)';
+    x.fillRect(cx - tw / 2, cy + r + 3 / z, tw, 17 / z);
+    x.fillStyle = '#fff'; x.fillText(label, cx, cy + r + 11.5 / z);
+  });
+  x.restore();
+}
+function renderPosBox() {
+  if (!posBox) return;
+  clear(posBox);
+  posBox.classList.toggle('hidden', !E.charPos);
+  if (!E.charPos) return;
+  const free = modelByKey(state.gen.modelKey).caps.freeformPosition;
+  posBox.append(
+    h('b', '👥 Character positions'),
+    !posChars().length ? h('div.small.muted', 'No enabled characters. Add them in the sidebar.') : null,
+    seg([['ai', "AI's choice"], ['manual', 'Manual']], state.gen.useCoords ? 'manual' : 'ai', (v) => { setGen({ useCoords: v === 'manual' }); events.emit('gen', { characters: 'reload' }); E.requestDraw(); }),
+    h('div.small.muted', free ? 'Drag the markers anywhere (V5 free positioning).' : 'Drag the markers; they snap to the 5×5 grid of V4 / V4.5.'),
+    h('button.btn.small', { on: { click: () => toggleCharPos(false) } }, 'Done'));
+}
+export function toggleCharPos(on = !E.charPos) {
+  E.charPos = on;
+  posBtn?.classList.toggle('on', on);
+  renderPosBox();
+  E.requestDraw();
+}
+let posBtn = null;
+events.on('gen', (p) => { if (E.charPos && (p.characters || p.modelKey || p.useCoords != null)) { renderPosBox(); E.requestDraw(); } });
 
 // ------------------------------------------------------------------ floating object session
 
@@ -504,6 +589,7 @@ function build() {
     h('button.icon-btn', { title: '100%', on: { click: () => { const r = viewEl.getBoundingClientRect(); E.zoomAt(r.width / 2, r.height / 2, 1 / E.view.zoom); } } }, '1:1'),
     h('span.grow'),
     guides.buttons(),
+    posBtn = h('button.btn.small', { title: 'Show and move the character positions on the image', on: { click: () => toggleCharPos() } }, '👥 Positions'),
     h('button.btn.small', { title: 'Extend the canvas to a NovelAI aspect ratio', on: { click: () => extendFromEditor() } }, '⤢ Extend'),
     h('button.btn.small', { title: 'Use as Image2Image base in the sidebar and close', on: { click: () => useAsBase() } }, '🖼️ Use as base'),
     h('button.btn.small', { title: 'Save the current canvas to history', on: { click: () => saveToHistory() } }, '💾 Save'),
@@ -522,7 +608,8 @@ function build() {
   vctx = viewCv.getContext('2d');
   hudEl = h('div.ed-hud.hidden');
   statusEl = h('div.ed-status');
-  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, hudEl, statusEl);
+  posBox = h('div.pos-box.hidden');
+  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, hudEl, statusEl, posBox);
   panelEl = h('div.ed-panel');
   bottomEl = h('div.ed-bottom');
   root.append(top, railEl, viewEl, panelEl, bottomEl);

@@ -11,6 +11,8 @@ const c = (argb) => {
 const W = 'rgb(255,255,255)', B = 'rgb(0,0,0)';
 
 export const THEMES = [
+  // default: NovelAI-inspired deep navy with pale gold accents
+  { id: 'novelai', name: 'NovelAI Night', mode: 'dark', gradient: [0xFF0E0F21, 0xFF13152C, 0xFF1B1D3A], bar: 0xFF191B31, sheet: 0xFF13152C, field: 0x12FFFFFF, line: 0x24FFFFFF, text: 0xFFFFFFFF, muted: 0xFFB0B1C9, accent: 0xFFF5F3C2, soft: 0xFF2C2F52, onSoft: 0xFFF5F3C2, page: 0xFF0E0F21, stars: [0xFFF5F3C2, W], starDim: 0.5 },
   // light
   { id: 'peach', name: 'Peach Dawn', mode: 'light', gradient: [0xFFFDE7DA, 0xFFF9DCE8, 0xFFE6E0F8], bar: 0xFFFFFAF7, sheet: 0xFFFFFBF9, field: 0x73F2D6DE, line: 0x2450323C, text: 0xFF2B2230, muted: 0xFF6B5A63, accent: 0xFFB8475E, soft: 0xFFF6D0D9, onSoft: 0xFF4F1626, page: 0xFFF3ECEE, stars: [W, 0xFFF3BE96] },
   { id: 'mint', name: 'Mint Breeze', mode: 'light', gradient: [0xFFDCF4EA, 0xFFE0EEF9, 0xFFECE6F8], bar: 0xFFF9FFFC, sheet: 0xFFFAFFFD, field: 0x66BEE4D6, line: 0x241E463C, text: 0xFF1F2E2B, muted: 0xFF51645F, accent: 0xFF2A7565, soft: 0xFFC9EBDF, onSoft: 0xFF0C362D, page: 0xFFE9F1EE, stars: [W, 0xFFAEE0CF] },
