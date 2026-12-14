@@ -31,6 +31,7 @@ FOSS has had an ergonomics problem for decades: the code underneath is solid, bu
 | [TrueScribe](https://github.com/MithralDream22/TrueScribe) — the nine themes (gradients and star backdrop) | MithralDream22 | MIT | — |
 | [Danbooru](https://danbooru.donmai.us) — tag list, aliases, tag-group wiki structure and tag wikis (fetched live) | Danbooru contributors | Wiki text CC BY-SA 4.0 | [Upgrade your account](https://danbooru.donmai.us/upgrade) |
 | [e621](https://e621.net) — tag list, aliases, tag-group wiki structure and tag wikis (fetched live) | e621 contributors | e621 Terms of Service | [e621.net](https://e621.net) |
+| [Electron](https://www.electronjs.org) and [electron-builder](https://www.electron.build) — the Linux desktop app | OpenJS Foundation and contributors; electron-builder contributors | MIT | [OpenJS Foundation](https://openjsf.org) |
 | [Caveat](https://fonts.google.com/specimen/Caveat), [Merriweather](https://fonts.google.com/specimen/Merriweather), [Barlow](https://fonts.google.com/specimen/Barlow) (Text tool, loaded from Google Fonts) | Pablo Impallari; Sorkin Type; Jeremy Tribby | SIL OFL 1.1 | — |
 | [NovelAI](https://novelai.net) — the image models this app drives | Anlatan | Proprietary service | [Subscribe](https://novelai.net) |
 
@@ -48,7 +49,23 @@ Everything stays in your browser: the key, history, stamps, chunks and settings.
 
 ## Running it
 
-It is a static web page with no build step.
+### Linux desktop app (AppImage)
+
+1. Download `NAI-Dreamweaver-Studio-<version>-x86_64.AppImage` from the [Releases](https://github.com/MithralDream22/NAI-Dreamweaver-Studio/releases) page.
+2. Make it executable (`chmod +x NAI-Dreamweaver-Studio-*.AppImage`, or *Properties → Allow executing as program*) and run it.
+3. Optional: [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) or AppImageLauncher adds it to your application menu and keeps updates in one place.
+
+The desktop app is the same studio, plus native saving: ⬇️ opens a save dialog, and *Settings → Save every new image* writes each result straight to `~/Pictures/NAI Dreamweaver Studio` (*Settings → 📂 Open images folder*). Links to wikis and NovelAI open in your normal browser. Pen pressure works through Chromium, on X11 and Wayland.
+
+**If it does not start:**
+- *"AppImages require FUSE"* (Ubuntu 22.04 and newer): install `libfuse2` (`libfuse2t64` on 24.04), or run it with `--appimage-extract-and-run`.
+- *Sandbox / namespace error* (Ubuntu 24.04's AppArmor restricts unprivileged user namespaces): run it with `--no-sandbox`, or allow the app in AppArmor.
+
+Build it yourself with Node.js 22: `npm ci && npm run dist` (the AppImage lands in `dist/`). `npm start` runs it without packaging. Pushing a tag such as `v1.0.1` makes GitHub Actions build the AppImage and attach it to a release.
+
+### Web version
+
+It is also a static web page with no build step.
 
 - **GitHub Pages:** push this folder to a repository, then *Settings → Pages → Deploy from a branch → main / (root)*. Open `https://<you>.github.io/<repo>/`. It can be installed as an app from the browser menu (PWA) and works offline apart from generating.
 - **Locally:** run any static server in this folder, e.g. `python3 -m http.server 8000`, and open <http://localhost:8000>. Opening `index.html` as a file does not work (browsers block ES modules from `file://`).
@@ -166,6 +183,8 @@ Single group pages can also be refreshed from inside the Tag Library.
 
 ```
 index.html, css/app.css, sw.js, manifest.webmanifest
+desktop/              Electron shell for the Linux app (main.js, preload.js); package.json holds the build config
+.github/workflows/    AppImage build on version tags
 js/main.js            entry point
 js/state.js           settings + current generation state (localStorage)
 js/db.js              IndexedDB wrapper

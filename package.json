@@ -1,0 +1,62 @@
+{
+  "name": "nai-dreamweaver-studio",
+  "productName": "NAI Dreamweaver Studio",
+  "version": "1.0.0",
+  "description": "Free, open-source studio for NovelAI image generation: painting and inpainting in one canvas, tag library, characters and interactions, Enhance and Extend Canvas.",
+  "homepage": "https://github.com/MithralDream22/NAI-Dreamweaver-Studio",
+  "author": {
+    "name": "MithralDream22",
+    "email": "MithralDream22@users.noreply.github.com"
+  },
+  "license": "GPL-3.0-or-later",
+  "main": "desktop/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --linux AppImage"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "io.github.mithraldream22.NAIDreamweaverStudio",
+    "productName": "NAI Dreamweaver Studio",
+    "artifactName": "NAI-Dreamweaver-Studio-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "desktop/**",
+      "index.html",
+      "manifest.webmanifest",
+      "css/**",
+      "js/**",
+      "data/**",
+      "icons/**",
+      "LICENSE",
+      "LICENSES/**",
+      "README.md",
+      "!**/*.map"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Graphics",
+      "icon": "icons/icon-512.png",
+      "synopsis": "NovelAI image generation studio",
+      "executableName": "nai-dreamweaver-studio",
+      "desktop": {
+        "entry": {
+          "Name": "NAI Dreamweaver Studio",
+          "Comment": "NovelAI image generation, painting and inpainting",
+          "Keywords": "NovelAI;AI;image;generation;inpainting;paint;",
+          "StartupWMClass": "nai-dreamweaver-studio"
+        }
+      },
+      "syncDesktopName": true
+    }
+  },
+  "desktopName": "nai-dreamweaver-studio.desktop"
+}

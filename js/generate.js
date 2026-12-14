@@ -367,7 +367,7 @@ export async function saveResult(blob, meta) {
   const rec = { id: uid(), created: Date.now(), blob, thumb: await thumbBlob(c, 320), w: c.width, h: c.height, meta, fav: false };
   await db.put('images', rec);
   bus.emit('history:add', rec);
-  if (state.settings.autoDownload) downloadBlob(blob, fileName(rec));
+  if (state.settings.autoDownload) downloadBlob(blob, fileName(rec), { auto: true });
   trimHistory();
   return rec;
 }

@@ -154,7 +154,15 @@ export function popupMenu(anchor, items) {
 
 // ------------------------------------------------------------------ files & images
 
-export function downloadBlob(blob, name) {
+/** Save a file. In the desktop app this writes natively (auto: straight into the images folder). */
+export async function downloadBlob(blob, name, { auto = false } = {}) {
+  if (window.desktop?.saveFile) {
+    try {
+      const path = await window.desktop.saveFile(name, await blob.arrayBuffer(), !auto);
+      if (path && !auto) toast('Saved to ' + path, { kind: 'ok' });
+      return;
+    } catch (e) { toast('Could not save: ' + e.message, { kind: 'error' }); return; }
+  }
   const a = h('a', { href: URL.createObjectURL(blob), download: name });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
