@@ -368,13 +368,7 @@ export const fxTool = {
   options(el) {
     el.append(h('div.opt-group', MODES.map(([id, ic, short, hint]) => h('button.opt-btn.wide' + (mode === id ? '.on' : ''), { title: hint, on: { click: () => { mode = id; save(); E.refreshPanel(); } } }, ic + ' ' + short))),
       h('span.opt-sep'));
-    const u = (o, k) => (v) => { o[k] = v; save(); };
-    const o = { MOTION: motion, SMEAR: smear, SPIKES: spike, SHOCKWAVE: shock, TREMBLE: tremble }[mode];
-    const wKey = { MOTION: 'maxWidth', SMEAR: 'maxWidth', SPIKES: 'baseWidth', SHOCKWAVE: 'lineWidth', TREMBLE: 'maxWidth' }[mode];
-    const wMax = { MOTION: 30, SMEAR: 120, SPIKES: 80, SHOCKWAVE: 20, TREMBLE: 12 }[mode];
-    el.append(slider('Width', 1, wMax, 0.5, o[wKey], u(o, wKey)), slider('Opacity', 0.05, 1, 0.01, o.opacity, u(o, 'opacity')),
-      h('span.opt-sep'),
-      h('button.btn.small.primary', { disabled: !items.length, title: 'Commit staged effects (Enter)', on: { click: commit } }, `✓ Commit${items.length ? ' ' + items.length : ''}`));
+    el.append(h('button.btn.small.primary', { disabled: !items.length, title: 'Commit staged effects (Enter)', on: { click: commit } }, `✓ Commit${items.length ? ' ' + items.length : ''}`));
   },
   panel(el) {
     el.append(h('p.small.muted', MODES.find((m) => m[0] === mode)[3]),

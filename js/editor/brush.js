@@ -2,7 +2,7 @@
 // pixel layer (respecting its alpha lock); optionally adds each stroke to the inpaint mask as well.
 // The inpaint mask has its own simpler tool (mask.js).
 
-import { h, clear, toast, clamp, makeCanvas, hexToRgb, rgbToHex, rgbToHsv, hsvToRgb, lsGet, lsSet, debounce, popover } from '../util.js';
+import { h, toast, clamp, makeCanvas, hexToRgb, rgbToHex, lsGet, lsSet, debounce } from '../util.js';
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
 import { captureRect, clampRect } from './editor.js';
 
@@ -22,12 +22,12 @@ export const brushState = {
   active: 'taper', lastBrush: 'taper', fg: '#000000', bg: '#ffffff',
   recent: ['#000000', '#ffffff', '#ff4081', '#00e5ff', '#ffeb3b', '#3ddc84'],
   palette: ['#000000', '#ffffff', '#f5c6a5', '#8d5524', '#ff4081', '#7c4dff', '#2196f3', '#4caf50', '#ffeb3b', '#ff9800', '#9e9e9e', '#e91e63'],
-  autoMask: false, sampleAll: true, presets: JSON.parse(JSON.stringify(DEFAULT_PRESETS)), more: false, pickerOpen: true,
+  autoMask: false, sampleAll: true, presets: JSON.parse(JSON.stringify(DEFAULT_PRESETS)), more: false, pickerOpen: true, paletteSet: 'custom',
 };
 (() => {
   const s = lsGet(KEY, null);
   if (!s) return;
-  for (const k of ['active', 'lastBrush', 'fg', 'bg', 'recent', 'palette', 'autoMask', 'sampleAll', 'more', 'pickerOpen']) if (k in s) brushState[k] = s[k];
+  for (const k of ['active', 'lastBrush', 'fg', 'bg', 'recent', 'palette', 'paletteSet', 'autoMask', 'sampleAll', 'more', 'pickerOpen']) if (k in s) brushState[k] = s[k];
   if (s.presets) for (const id of ORDER) if (s.presets[id]) brushState.presets[id] = { ...DEFAULT_PRESETS[id], ...s.presets[id] };
 })();
 const save = debounce(() => lsSet(KEY, brushState), 200);
@@ -45,7 +45,7 @@ function getScratch() {
 
 export function setFg(hex) {
   brushState.fg = hex;
-  brushState.recent = [hex, ...brushState.recent.filter((c) => c !== hex)].slice(0, 10);
+  brushState.recent = [hex, ...brushState.recent.filter((c) => c !== hex)].slice(0, 14);
   save();
   E?.emit('color');
 }
@@ -341,8 +341,8 @@ export const brushTool = {
     if (/^[1-7]$/.test(k)) { selectPreset(ORDER[+k - 1]); return true; }
     if (k === '[' || k === ']') { stepSize(k === ']' ? 1 : -1); return true; }
     const l = k.toLowerCase();
-    if (l === 'x') { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); E.refreshPanel(); E.emit('color'); return true; }
-    if (l === 'd') { brushState.fg = '#000000'; brushState.bg = '#ffffff'; save(); E.refreshPanel(); E.emit('color'); return true; }
+    if (l === 'x') { swapColors(); return true; }
+    if (l === 'd') { resetColors(); return true; }
     if (l === 'e') { selectPreset('eraser'); return true; }
     if (l === 'g') { selectPreset('fill'); return true; }
     if (l === 'i') { selectPreset('picker'); return true; }
@@ -385,7 +385,7 @@ function sizeSlider(p, compact = false) {
   return h('div.slider' + (compact ? '.compact' : ''), { title: 'Brush size ([ and ])' }, h('span.lbl', 'Size'), rng, num);
 }
 
-/** Options bar: preset strip and the settings used every few seconds. */
+/** Quick settings (top of the tool box): preset strip and the settings used every few seconds. */
 function buildOptions(el) {
   const p = preset();
   const strip = h('div.opt-group');
@@ -393,114 +393,42 @@ function buildOptions(el) {
     const q = brushState.presets[id];
     strip.append(h('button.opt-btn' + (id === brushState.active ? '.on' : ''), { title: `${q.name} (${i + 1})`, on: { click: () => selectPreset(id) } }, q.icon));
   });
-  el.append(strip, h('span.opt-sep'), h('b.opt-title', p.name));
-  if (p.size != null) el.append(sizeSlider(p, true));
-  if (p.opacity != null) el.append(slider('Opacity', 0.05, 1, 0.01, p.opacity, (v) => { p.opacity = v; save(); }));
-  if (p.kind === 'fill') el.append(slider('Tolerance', 0, 120, 1, p.tolerance, (v) => { p.tolerance = v; save(); }));
-  if (p.kind !== 'picker') el.append(h('span.opt-sep'), switchEl('🎭 Also mask', brushState.autoMask, (v) => { brushState.autoMask = v; save(); E.requestDraw(); }, 'Add every stroke to the inpaint mask as well (paint and mark for inpainting in one go)'));
-}
-
-function buildPanel(el) {
-  const p = preset();
-  const grid = h('div.tool-grid');
-  ORDER.forEach((id, i) => {
-    const q = brushState.presets[id];
-    grid.append(h('button.btn' + (id === brushState.active ? '.on' : ''), { title: `${q.name} (${i + 1})`, on: { click: () => selectPreset(id) } }, h('span', { style: { fontSize: '17px' } }, q.icon), h('span', q.name.split(' ')[0])));
-  });
-  el.append(grid);
-  const L = E.active();
-  el.append(h('div.small.muted', L ? `Paints on: ${L.name}${L.kind === 'object' ? ' (will become a pixel layer)' : ''}${L.lockAlpha ? ' · alpha locked' : ''}` : 'Paints on a new layer'));
-  const box = h('div.col');
+  el.append(strip, h('b.opt-title', p.name), h('span.opt-sep'));
   if (p.size != null) {
     const max = sizeMax(p);
-    box.append(sizeSlider(p),
-      h('div.row.wrap', [2, 5, 10, 20, 40, 80, 150].filter((s) => s <= max).map((s) => h('button.chip' + (p.size === s ? '.on' : ''), { on: { click: () => { p.size = s; save(); E.refreshPanel(); } } }, s))));
+    el.append(sizeSlider(p, true),
+      h('div.chips', [2, 5, 10, 20, 40, 80, 150].filter((s) => s <= max).map((s) => h('button.chip' + (p.size === s ? '.on' : ''), { on: { click: () => { p.size = s; save(); E.refreshOptions(); } } }, s))));
   }
-  if (p.opacity != null) box.append(slider('Opacity', 0.05, 1, 0.01, p.opacity, (v) => { p.opacity = v; save(); }));
-  if (p.kind === 'eraser') box.append(h('div.row', h('span.small.muted', 'Erase'), seg([['alpha', 'To transparent'], ['bg', 'Paint background colour']], p.eraseMode, (v) => { p.eraseMode = v; save(); })));
+  if (p.opacity != null) el.append(slider('Opacity', 0.05, 1, 0.01, p.opacity, (v) => { p.opacity = v; save(); }));
+  if (p.kind === 'fill') el.append(slider('Tolerance', 0, 120, 1, p.tolerance, (v) => { p.tolerance = v; save(); }));
+  if (p.kind !== 'picker') el.append(switchEl('🎭 Also mask', brushState.autoMask, (v) => { brushState.autoMask = v; save(); E.requestDraw(); }, 'Add every stroke to the inpaint mask as well (paint and mark for inpainting in one go)'));
+}
+
+/** Details (below the quick settings). */
+function buildPanel(el) {
+  const p = preset();
+  const L = E.active();
+  el.append(h('div.small.muted', L ? `Paints on: ${L.name}${L.kind === 'object' ? ' (becomes a pixel layer)' : ''}${L.lockAlpha ? ' · 🔒 alpha locked' : ''}${L.visible ? '' : ' · ⚠ hidden'}` : 'Paints on a new layer'));
+  if (p.kind === 'eraser') el.append(h('div.row', h('span.small.muted', 'Erase'), seg([['alpha', 'To transparent'], ['bg', 'Background colour']], p.eraseMode, (v) => { p.eraseMode = v; save(); })));
   if (p.kind === 'fill') {
-    box.append(slider('Tolerance', 0, 120, 1, p.tolerance, (v) => { p.tolerance = v; save(); }),
-      slider('Edge grow', 0, 3, 1, p.grow, (v) => { p.grow = v; save(); }, { title: 'Grow the fill under line-art edges to avoid halos' }),
+    el.append(slider('Edge grow', 0, 3, 1, p.grow, (v) => { p.grow = v; save(); }, { title: 'Grow the fill under line-art edges to avoid halos' }),
       switchEl('Connected area only', p.contiguous, (v) => { p.contiguous = v; save(); }));
   }
-  if (p.kind === 'fill' || p.kind === 'picker') box.append(switchEl('Sample all layers', brushState.sampleAll, (v) => { brushState.sampleAll = v; save(); }, 'Look at the visible image (on) or only the active layer (off)'));
+  if (p.kind === 'fill' || p.kind === 'picker') el.append(switchEl('Sample all layers', brushState.sampleAll, (v) => { brushState.sampleAll = v; save(); }, 'Look at the visible image (on) or only the active layer (off)'));
   if (p.kind === 'brush' || p.kind === 'smudge' || p.kind === 'eraser') {
     const more = h('div.col' + (brushState.more ? '' : '.hidden'),
       slider('Hardness', 0, 1, 0.01, p.hardness, (v) => { p.hardness = v; save(); }),
       slider('Stabilizer', 0, 12, 1, p.stabilizer, (v) => { p.stabilizer = v; save(); }),
-      p.kind === 'brush' ? h('div.row', h('span.small.muted', { style: { minWidth: '80px' } }, 'Blend'), select([['source-over', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay'], ['darken', 'Darken'], ['lighten', 'Lighten'], ['color', 'Color'], ['luminosity', 'Luminosity']], p.blend, (v) => { p.blend = v; save(); })) : null,
+      p.kind === 'brush' ? h('div.row', h('span.small.muted', { style: { minWidth: '70px' } }, 'Blend'), select([['source-over', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay'], ['darken', 'Darken'], ['lighten', 'Lighten'], ['color', 'Color'], ['luminosity', 'Luminosity']], p.blend, (v) => { p.blend = v; save(); })) : null,
       switchEl('Pressure → size', p.pressureSize, (v) => { p.pressureSize = v; save(); }),
       switchEl('Pressure → opacity', p.pressureOpacity, (v) => { p.pressureOpacity = v; save(); }));
-    box.append(h('button.btn.small', { on: { click: () => { brushState.more = !brushState.more; save(); more.classList.toggle('hidden'); } } }, brushState.more ? 'Fewer options' : 'More options'), more);
+    const tog = h('button.fold-btn', { on: { click: () => { brushState.more = !brushState.more; save(); more.classList.toggle('hidden', !brushState.more); tog.textContent = brushState.more ? '▴ Fewer options' : '▾ More options'; } } }, brushState.more ? '▴ Fewer options' : '▾ More options');
+    el.append(tog, more);
   }
-  el.append(box, colorSection());
 }
 
-/** Foreground / background swatch for the ribbon; opens the full colour picker. */
-export function colorButton() {
-  const fg = h('span.cb-fg'), bg = h('span.cb-bg');
-  const btn = h('button.rb-color', { title: 'Colour (X swaps, D resets)' }, fg, bg);
-  const paint = () => { fg.style.background = brushState.fg; bg.style.background = brushState.bg; };
-  paint();
-  btn.addEventListener('click', () => {
-    if (btn.classList.contains('open')) { document.querySelector('.popover')?._close?.(); return; }
-    popover(btn, colorSection(), { cls: '.color-pop', onClose: () => { paint(); E.refreshPanel(); } });
-  });
-  E.on('color', paint);
-  return btn;
-}
-
-// ------------------------------------------------------------------ colour UI (swatches, HSV picker, recent, palette)
-
-export function colorSection() {
-  const hex = h('input.field', { value: brushState.fg, style: { width: '96px', fontFamily: 'var(--mono)' } });
-  hex.addEventListener('change', () => { if (/^#?[0-9a-f]{6}$/i.test(hex.value)) { setFg('#' + hex.value.replace('#', '')); redraw(); } });
-  const fg = h('div.fg', { title: 'Foreground', style: { background: brushState.fg } });
-  const bg = h('div.bg', { title: 'Background (click to swap, X)', style: { background: brushState.bg }, on: { click: () => { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); redraw(); E?.emit('color'); } } });
-  const sv = h('canvas', { width: 220, height: 150 }), hue = h('canvas', { width: 18, height: 150 });
-  let hsv = (() => { const c = hexToRgb(brushState.fg); return rgbToHsv(c.r, c.g, c.b); })();
-  const drawSv = () => {
-    const x = sv.getContext('2d'), W = sv.width, H = sv.height;
-    const c = hsvToRgb(hsv.h, 1, 1);
-    x.fillStyle = `rgb(${c.r},${c.g},${c.b})`; x.fillRect(0, 0, W, H);
-    let g = x.createLinearGradient(0, 0, W, 0); g.addColorStop(0, '#fff'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, W, H);
-    g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, '#000'); x.fillStyle = g; x.fillRect(0, 0, W, H);
-    x.strokeStyle = hsv.v > 0.5 ? '#000' : '#fff'; x.lineWidth = 2; x.beginPath(); x.arc(hsv.s * W, (1 - hsv.v) * H, 6, 0, Math.PI * 2); x.stroke();
-  };
-  const drawHue = () => {
-    const x = hue.getContext('2d'), H = hue.height;
-    const g = x.createLinearGradient(0, 0, 0, H);
-    for (let i = 0; i <= 6; i++) g.addColorStop(i / 6, `hsl(${i * 60},100%,50%)`);
-    x.fillStyle = g; x.fillRect(0, 0, hue.width, H);
-    x.fillStyle = '#fff'; x.fillRect(0, (hsv.h / 360) * H - 2, hue.width, 4);
-  };
-  const fromHsv = () => { const c = hsvToRgb(hsv.h, hsv.s, hsv.v); brushState.fg = rgbToHex(c.r, c.g, c.b); fg.style.background = brushState.fg; hex.value = brushState.fg; drawSv(); drawHue(); E?.emit('color'); };
-  const drag = (cv, fn) => cv.addEventListener('pointerdown', (e) => {
-    cv.setPointerCapture(e.pointerId);
-    const mv = (ev) => { const r = cv.getBoundingClientRect(); fn(clamp((ev.clientX - r.left) / r.width, 0, 1), clamp((ev.clientY - r.top) / r.height, 0, 1)); fromHsv(); };
-    mv(e);
-    cv.addEventListener('pointermove', mv);
-    cv.addEventListener('pointerup', () => { cv.removeEventListener('pointermove', mv); setFg(brushState.fg); redrawLists(); }, { once: true });
-  });
-  drag(sv, (x, y) => { hsv.s = x; hsv.v = 1 - y; });
-  drag(hue, (x, y) => { hsv.h = y * 359.9; });
-  const recent = h('div.palette'), pal = h('div.palette');
-  const redrawLists = () => {
-    clear(recent); clear(pal);
-    for (const c of brushState.recent) recent.append(h('button', { style: { background: c }, title: c, on: { click: () => { setFg(c); redraw(); } } }));
-    brushState.palette.forEach((c, i) => {
-      const b = h('button', { style: { background: c }, title: c + ' · right-click to store the current colour', on: { click: () => { setFg(c); redraw(); } } });
-      b.addEventListener('contextmenu', (e) => { e.preventDefault(); brushState.palette[i] = brushState.fg; save(); redrawLists(); });
-      pal.append(b);
-    });
-  };
-  const redraw = () => { const c = hexToRgb(brushState.fg); hsv = rgbToHsv(c.r, c.g, c.b); fg.style.background = brushState.fg; bg.style.background = brushState.bg; hex.value = brushState.fg; drawSv(); drawHue(); redrawLists(); };
-  const pickerBox = h('div.cp' + (brushState.pickerOpen ? '' : '.hidden'), sv, hue);
-  const el = h('div.card.col', h('div.label', 'Colour'),
-    h('div.swatches', h('div.sw-stack', fg, bg), h('div.col', hex, h('div.row',
-      h('button.btn.small', { title: 'Reset to black / white (D)', on: { click: () => { brushState.fg = '#000000'; brushState.bg = '#ffffff'; save(); redraw(); } } }, '◐'),
-      h('button.btn.small', { title: 'Show / hide picker', on: { click: () => { brushState.pickerOpen = !brushState.pickerOpen; save(); pickerBox.classList.toggle('hidden'); } } }, '🎨')))),
-    pickerBox, h('div.small.muted', 'Recent'), recent, h('div.small.muted', 'Palette (right-click a swatch to store the current colour)'), pal);
-  redraw();
-  return el;
-}
+export const saveBrush = () => save();
+export function setBg(hex) { brushState.bg = hex; save(); E?.emit('color'); }
+export function swapColors() { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); E?.emit('color'); }
+export function resetColors() { brushState.fg = '#000000'; brushState.bg = '#ffffff'; save(); E?.emit('color'); }
+export function pickerPreset() { selectPreset('picker'); }

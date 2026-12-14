@@ -37,26 +37,53 @@ function setParam(L, key, v, render) {
   E.coalesce();
 }
 
-// ------------------------------------------------------------------ text
+// ------------------------------------------------------------------ text (GIMP-style text boxes)
+// Click the canvas to open an empty text box and type straight into it; drag to make a box with a fixed
+// width (lines wrap). Click a text layer to edit it again. Clicking outside finishes the box, and a box
+// left empty is removed.
 
-const tcfg = Object.assign({ content: 'Text', fontFamily: 'Caveat', fontSize: 48, bold: true, italic: false, align: 'center', fill: '#ffffff', hasStroke: true, stroke: '#000000', strokeWidth: 3, opacity: 1, lineHeight: 1.28, letterSpacing: 0, shadow: false }, lsGet('ndws.text.v1', {}));
-const saveT = debounce(() => lsSet('ndws.text.v1', tcfg), 200);
+const tcfg = Object.assign({ fontFamily: 'Caveat', fontSize: 48, bold: true, italic: false, align: 'left', fill: '#ffffff', hasStroke: true, stroke: '#000000', strokeWidth: 3, opacity: 1, lineHeight: 1.28, letterSpacing: 0, shadow: false }, lsGet('ndws.text.v2', {}));
+const saveT = debounce(() => { const { content, boxW, ...style } = tcfg; lsSet('ndws.text.v2', style); }, 200);
 let textTransformer = null;
+
+const fontOf = (c) => `${c.italic ? 'italic ' : ''}${c.bold ? 'bold ' : ''}${c.fontSize}px "${c.fontFamily}", sans-serif`;
+const textPad = (c) => Math.max(10, (c.hasStroke ? Math.max(0, c.strokeWidth) : 0) * 1.5 + 6) + (c.shadow ? Math.ceil(c.fontSize * 0.12) : 0);
+
+/** Split text into lines; with a fixed box width, wrap words (and over-long words) to fit. */
+function layoutLines(x, c) {
+  const raw = String(c.content ?? '').split(/\r?\n/);
+  if (!c.boxW) return raw;
+  const maxW = Math.max(8, c.boxW - textPad(c) * 2);
+  const out = [];
+  for (const para of raw) {
+    if (!para) { out.push(''); continue; }
+    let line = '';
+    for (const word of para.split(/(\s+)/)) {
+      const tryLine = line + word;
+      if (x.measureText(tryLine).width <= maxW || !line.trim()) {
+        if (x.measureText(tryLine).width > maxW && !line.trim()) {
+          // a single word wider than the box: break it by characters
+          for (const ch of word) { if (x.measureText(line + ch).width > maxW && line) { out.push(line); line = ''; } line += ch; }
+        } else line = tryLine;
+      } else { out.push(line.replace(/\s+$/, '')); line = word.replace(/^\s+/, ''); }
+    }
+    out.push(line);
+  }
+  return out;
+}
 
 function renderText(c = tcfg) {
   const cv = makeCanvas(10, 10), x = cv.getContext('2d');
-  const font = `${c.italic ? 'italic ' : ''}${c.bold ? 'bold ' : ''}${c.fontSize}px "${c.fontFamily}", sans-serif`;
-  x.font = font;
-  if ('letterSpacing' in x) x.letterSpacing = (c.letterSpacing || 0) + 'px';
-  const lines = String(c.content || ' ').split(/\r?\n/);
-  const maxW = Math.max(...lines.map((l) => x.measureText(l || ' ').width));
+  const setup = () => { x.font = fontOf(c); if ('letterSpacing' in x) x.letterSpacing = (c.letterSpacing || 0) + 'px'; };
+  setup();
+  const lines = layoutLines(x, c);
+  const maxW = Math.max(0, ...lines.map((l) => x.measureText(l).width));
   const sw = c.hasStroke ? Math.max(0, c.strokeWidth) : 0;
   const sh = c.shadow ? Math.ceil(c.fontSize * 0.12) : 0;
-  const pad = Math.max(16, sw * 3 + 12) + sh, lh = Math.ceil(c.fontSize * (c.lineHeight || 1.28));
-  cv.width = Math.max(48, Math.ceil(maxW) + pad * 2);
-  cv.height = Math.max(44, lines.length * lh + pad * 2);
-  x.font = font; x.textBaseline = 'middle'; x.textAlign = c.align;
-  if ('letterSpacing' in x) x.letterSpacing = (c.letterSpacing || 0) + 'px';
+  const pad = textPad(c), lh = Math.ceil(c.fontSize * (c.lineHeight || 1.28));
+  cv.width = c.boxW ? Math.max(24, Math.round(c.boxW)) : Math.max(Math.ceil(c.fontSize * 0.6) + pad * 2, Math.ceil(maxW) + pad * 2);
+  cv.height = Math.max(lh + pad * 2, lines.length * lh + pad * 2);
+  setup(); x.textBaseline = 'middle'; x.textAlign = c.align;
   const dx = c.align === 'left' ? pad : c.align === 'right' ? cv.width - pad : cv.width / 2;
   lines.forEach((l, i) => {
     const y = pad + (i + 0.5) * lh;
@@ -64,48 +91,174 @@ function renderText(c = tcfg) {
     if (sw > 0) { x.strokeStyle = c.stroke; x.lineWidth = sw; x.lineJoin = 'round'; x.miterLimit = 2; x.strokeText(l, dx, y); }
     x.fillStyle = c.fill; x.fillText(l, dx, y);
   });
+  cv._pad = pad; cv._lh = lh;
   return cv;
 }
 const curText = () => { const L = E.activeObject(); return L && L.sub === 'text' ? L : null; };
+const textName = (t) => 'Text: ' + ((t || '').split('\n')[0].trim() || 'Text').slice(0, 20);
 
-function placeText(p) {
+// ---- editing session: a transparent-background textarea laid exactly over the text box
+let ed = null;        // { layer|null, params, anchor:{x,y} (top-left corner in doc), sx, sy, rot, ta, cv }
+let pending = null;   // pointer gesture in progress: { kind: 'new'|'hit', start, cur, moved }
+const blank = makeCanvas(1, 1);
+
+function geometry(e, cv) {
+  // the box grows from its top-left corner (like GIMP), also when it is rotated / scaled
+  const c = Math.cos(e.rot), s = Math.sin(e.rot);
+  const hx = (cv.width * e.sx) / 2, hy = (cv.height * e.sy) / 2;
+  return { cx: e.anchor.x + hx * c - hy * s, cy: e.anchor.y + hx * s + hy * c };
+}
+function startEdit(layer, at, boxW = null) {
+  finishEdit();
   loadFonts();
-  const params = { ...tcfg };
-  E.addObjectLayer(renderText(params), { name: 'Text: ' + (params.content.split('\n')[0] || 'Text').slice(0, 20), sub: 'text', params, cx: p.x, cy: p.y, fit: false, scale: 1, tool: false, label: 'Add text' });
+  if (layer) {
+    const c = Math.cos(layer.rot), s = Math.sin(layer.rot);
+    const hx = (layer.canvas.width * layer.sx) / 2, hy = (layer.canvas.height * layer.sy) / 2;
+    ed = { layer, params: JSON.parse(JSON.stringify(layer.params)), anchor: { x: layer.cx - hx * c + hy * s, y: layer.cy - hx * s - hy * c }, sx: layer.sx, sy: layer.sy, rot: layer.rot };
+    Object.assign(tcfg, { ...ed.params, content: undefined, boxW: undefined });
+  } else {
+    const params = { ...tcfg, content: '', boxW };
+    const pad = textPad(params);
+    ed = { layer: null, params, anchor: boxW ? { x: at.x, y: at.y } : { x: at.x - pad, y: at.y - pad - Math.ceil(params.fontSize * (params.lineHeight || 1.28)) / 2 }, sx: 1, sy: 1, rot: 0 };
+  }
+  const ta = h('textarea.text-edit', { spellcheck: false, value: ed.params.content || '' });
+  ta.addEventListener('input', () => { ed.params.content = ta.value; layoutOverlay(); E.requestDraw(); });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); e.stopPropagation(); finishEdit(); }
+  });
+  ta.addEventListener('pointerdown', (e) => e.stopPropagation());
+  ed.ta = ta;
+  E.viewEl().append(ta);
+  layoutOverlay();
   E.refreshPanel();
-  focusText(true);
+  E.requestDraw();
+  requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
 }
-function focusText(select) {
-  setTimeout(() => { const ta = document.querySelector('.ed-tool-panel textarea.text-content'); if (ta) { ta.focus(); if (select) ta.select(); } }, 40);
-  if (document.fonts?.ready) document.fonts.ready.then(() => { const o = curText(); if (o) { o.canvas = renderText(o.params); E.changed(); } });
+/** Size and place the textarea so its text sits where the rendered text will be. */
+function layoutOverlay() {
+  if (!ed) return;
+  const p = ed.params, cv = renderText(p), ta = ed.ta;
+  ed.cv = cv;
+  const g = geometry(ed, cv), vr = E.viewRect(), sc = E.toScreen(g.cx, g.cy);
+  const z = E.view.zoom, sw = p.hasStroke ? Math.max(0, p.strokeWidth) : 0;
+  Object.assign(ta.style, {
+    width: cv.width + 'px', height: cv.height + 'px', padding: `${cv._pad}px`,
+    font: fontOf(p), lineHeight: cv._lh + 'px', letterSpacing: (p.letterSpacing || 0) + 'px', textAlign: p.align,
+    color: p.fill, caretColor: p.fill, opacity: p.opacity,
+    whiteSpace: p.boxW ? 'pre-wrap' : 'pre',
+    webkitTextStroke: sw ? `${sw}px ${p.stroke}` : '0',
+    textShadow: p.shadow ? `${p.fontSize * 0.06}px ${p.fontSize * 0.06}px ${p.fontSize * 0.12}px rgba(0,0,0,.55)` : 'none',
+    transform: `translate(${sc.x - vr.left}px, ${sc.y - vr.top}px) rotate(${ed.rot}rad) scale(${ed.sx * z}, ${ed.sy * z}) translate(${-cv.width / 2}px, ${-cv.height / 2}px)`,
+  });
 }
+/** End the editing session: an empty box is removed, otherwise the text becomes / updates a layer (one undo step). */
+function finishEdit() {
+  if (!ed) return;
+  const e = ed;
+  ed = null;
+  e.ta.remove();
+  const text = e.params.content || '';
+  if (!text.trim()) {
+    if (e.layer && E.doc.layers.includes(e.layer)) E.layersChange('Delete empty text', () => { E.doc.layers = E.doc.layers.filter((l) => l !== e.layer); E.doc.activeId = (E.doc.layers[E.doc.layers.length - 1] || {}).id; });
+    E.refreshPanel(); E.requestDraw();
+    return;
+  }
+  const cv = renderText(e.params), g = geometry(e, cv);
+  if (!e.layer) {
+    E.addObjectLayer(cv, { name: textName(text), sub: 'text', params: e.params, cx: g.cx, cy: g.cy, fit: false, scale: 1, tool: false, label: 'Add text' });
+    E.layer(E.doc.activeId).opacity = e.params.opacity;
+  } else if (JSON.stringify(e.params) !== JSON.stringify(e.layer.params) && E.doc.layers.includes(e.layer)) {
+    const L = e.layer;
+    E.layersChange('Edit text', () => {
+      L.params = e.params; L.canvas = cv; L.opacity = e.params.opacity; L.name = textName(text);
+      if (!L.corners) { L.cx = g.cx; L.cy = g.cy; }
+    });
+  }
+  E.refreshPanel(); E.requestDraw();
+}
+
 const setText = (k) => (v) => {
   tcfg[k] = v; saveT();
+  if (ed) { ed.params[k] = v; layoutOverlay(); E.requestDraw(); return; }
   const o = curText();
-  if (!o) return;
-  setParam(o, k, v, renderText);
-  if (k === 'content') { o.name = 'Text: ' + (v.split('\n')[0] || 'Text').slice(0, 20); E.emit('layersProps'); }
+  if (o) setParam(o, k, v, renderText);
 };
 
 export const textTool = {
   id: 'text', icon: '🔤', label: 'Text', short: 'Text', key: 'T', cursor: 'text', allowMouse: true,
-  help: 'Click empty canvas to add a text layer; click an existing text layer to edit it. Type in the panel on the right. Handles move, scale and rotate; 📐 Perspective gives corner pins. Text stays editable until you rasterise the layer.',
-  init(e) { E = e; textTransformer = createTransformer(E, () => curText(), () => E.coalesce()); },
-  activate() { loadFonts(); },
-  onDown(p) {
-    const o = curText();
-    if (o && textTransformer.hit(p)) { E.coalesceStart('Transform text'); textTransformer.down(p); return; }
-    const hit = hitSub(p, 'text');
-    if (hit) { E.setActive(hit.id); E.coalesceStart('Move text'); textTransformer.down(p); focusText(false); return; }
-    placeText(p);
+  help: 'Click on the canvas to open a text box and type into it; drag to make a box with a fixed width (lines wrap). Click a text layer to edit it. Click outside (or Esc / Ctrl+Enter) to finish — an empty box disappears. Drag a selected text layer to move it; handles scale and rotate, 📐 gives perspective.',
+  init(e) {
+    E = e;
+    textTransformer = createTransformer(E, () => (ed ? null : curText()), () => E.coalesce());
+    E.on('restored', () => { if (ed) { ed.ta.remove(); ed = null; } });
+    E.on('doc', () => { if (ed) { ed.ta.remove(); ed = null; } });
   },
-  onMove(p) { textTransformer.move(p, E.keys); },
-  onHover(p) { E.viewEl().style.cursor = (curText() && textTransformer.cursorAt(p)) || (hitSub(p, 'text') ? 'pointer' : 'text'); },
-  onUp() { if (textTransformer.up()) { E.flushCoalesce(); E.refreshPanel(); } },
-  drawOverlay(ctx) { if (curText()) textTransformer.draw(ctx); },
+  activate() { loadFonts(); },
+  deactivate() { finishEdit(); pending = null; },
+  beforeGenerate() { finishEdit(); },
+  onDown(p) {
+    if (ed) finishEdit();                                  // a click outside the open box finishes it
+    const o = curText();
+    const handle = o ? textTransformer.hit(p) : null;
+    if (handle && handle !== 'move') { E.coalesceStart('Transform text'); textTransformer.down(p); pending = { kind: 'handle' }; return; }
+    const hit = hitSub(p, 'text');
+    if (hit) {
+      if (hit !== o) E.setActive(hit.id);
+      E.coalesceStart('Move text'); textTransformer.down(p);
+      pending = { kind: 'hit', layer: hit, start: p, moved: false };
+      return;
+    }
+    pending = { kind: 'new', start: p, cur: p };
+  },
+  onMove(p) {
+    if (!pending) return;
+    if (pending.kind === 'new') { pending.cur = p; return; }
+    if (pending.kind === 'hit' && !pending.moved && Math.hypot(p.x - pending.start.x, p.y - pending.start.y) * E.view.zoom < 4) return;
+    if (pending.kind === 'hit') pending.moved = true;
+    textTransformer.move(p, E.keys);
+  },
+  onHover(p) {
+    if (ed) { E.viewEl().style.cursor = 'text'; return; }
+    const o = curText(), c = o ? textTransformer.cursorAt(p) : null;
+    E.viewEl().style.cursor = c && c !== 'move' ? c : 'text';
+  },
+  onUp() {
+    const pd = pending; pending = null;
+    if (!pd) return;
+    if (pd.kind === 'new') {
+      const w = Math.abs(pd.cur.x - pd.start.x);
+      if (w * E.view.zoom > 12) startEdit(null, { x: Math.min(pd.start.x, pd.cur.x), y: Math.min(pd.start.y, pd.cur.y) }, Math.round(w));
+      else startEdit(null, pd.start);
+      return;
+    }
+    textTransformer.up();
+    E.flushCoalesce();
+    if (pd.kind === 'hit' && !pd.moved) startEdit(pd.layer);   // a click (not a drag) on text edits it
+    else E.refreshPanel();
+  },
+  onCancel() { pending = null; },
+  /** hide the layer being edited: the textarea shows the text instead */
+  previewLayer(L) { return ed && ed.layer === L ? blank : null; },
+  drawOverlay(ctx) {
+    const z = E.view.zoom;
+    if (pending?.kind === 'new' && Math.abs(pending.cur.x - pending.start.x) * z > 12) {
+      const a = pending.start, b = pending.cur;
+      ctx.save(); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 1.5 / z; ctx.setLineDash([5 / z, 4 / z]);
+      ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.max(Math.abs(b.y - a.y), 20 / z)); ctx.restore();
+    }
+    if (ed) {
+      layoutOverlay();
+      const cv = ed.cv, g = geometry(ed, cv);
+      ctx.save(); ctx.translate(g.cx, g.cy); ctx.rotate(ed.rot); ctx.scale(ed.sx, ed.sy);
+      ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 3 / z / Math.abs(ed.sx); ctx.strokeRect(-cv.width / 2, -cv.height / 2, cv.width, cv.height);
+      ctx.strokeStyle = '#ffd479'; ctx.lineWidth = 1.2 / z / Math.abs(ed.sx); ctx.setLineDash([6 / z, 4 / z]); ctx.strokeRect(-cv.width / 2, -cv.height / 2, cv.width, cv.height);
+      ctx.restore();
+    } else if (curText()) textTransformer.draw(ctx);
+  },
+  statusText() { return ed ? 'typing — click outside or Esc to finish' : ''; },
   options(el) {
     loadFonts();
-    const c = curText()?.params || tcfg;
+    const c = ed?.params || curText()?.params || tcfg;
     el.append(
       select(FONTS, c.fontFamily, setText('fontFamily'), '.field.font-sel'),
       slider('Size', 8, 300, 1, c.fontSize, setText('fontSize')),
@@ -119,29 +272,26 @@ export const textTool = {
       h('label.opt-color', colorInput(c.stroke, setText('stroke'), 'Outline colour')));
   },
   panel(el) {
-    loadFonts();
     const o = curText();
-    const c = o?.params || tcfg;
-    const ta = h('textarea.field.text-content', { rows: 3, value: c.content, placeholder: 'Type your text…' });
-    ta.addEventListener('input', () => setText('content')(ta.value));
-    ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') ta.blur(); });
+    const c = ed?.params || o?.params || tcfg;
     el.append(
-      h('p.small.muted', o ? 'Editing the selected text layer.' : 'Click the canvas to add text. These settings are used for new text.'),
-      ta,
+      h('p.small.muted', ed ? 'Typing in the text box on the canvas. Click outside it, or press Esc / Ctrl+Enter, to finish.'
+        : o ? 'Click the text on the canvas to edit it, drag it to move. Click empty canvas for a new text box.'
+          : 'Click on the canvas and start typing, or drag to make a box with a fixed width.'),
       slider('Outline width', 0, 30, 1, c.strokeWidth, setText('strokeWidth')),
       slider('Line height', 0.8, 2.5, 0.02, c.lineHeight || 1.28, setText('lineHeight')),
       slider('Letter spacing', -10, 40, 1, c.letterSpacing || 0, setText('letterSpacing')),
       switchEl('Drop shadow', !!c.shadow, setText('shadow')),
       slider('Opacity', 0.05, 1, 0.01, c.opacity, setText('opacity')));
-    if (o) {
-      el.append(h('div.label', 'Transform'), h('div.row.wrap', ...transformButtons(E, o, () => { E.coalesce(); E.flushCoalesce(); E.refreshPanel(); }, () => E.coalesceStart('Transform text'))));
-      el.append(h('div.row.wrap',
-        h('button.btn.small', { on: { click: () => placeText(centerPt()) } }, '＋ New text'),
-        h('button.btn.small', { title: 'Turn into pixels (no longer editable as text)', on: { click: () => E.rasterize(o) } }, '▦ Rasterise')));
-    } else el.append(h('button.btn.small', { on: { click: () => placeText(centerPt()) } }, '＋ Add text in the view centre'));
+    if (c.boxW) el.append(h('div.row', h('span.small.muted.grow', `Fixed box: ${Math.round(c.boxW)} px wide`), h('button.btn.small', { title: 'Let the box grow with the text instead of wrapping', on: { click: () => setText('boxW')(null) } }, '↔ Auto width')));
+    if (o && !ed) {
+      el.append(h('div.label', 'Transform'), h('div.row.wrap', ...transformButtons(E, o, () => { E.coalesce(); E.flushCoalesce(); E.refreshPanel(); }, () => E.coalesceStart('Transform text'))),
+        h('div.row.wrap',
+          h('button.btn.small', { on: { click: () => startEdit(o) } }, '✎ Edit text'),
+          h('button.btn.small', { title: 'Turn into pixels (no longer editable as text)', on: { click: () => E.rasterize(o) } }, '▦ Rasterise')));
+    }
   },
 };
-function centerPt() { const vr = E.viewRect(); return E.toDoc({ clientX: vr.left + vr.width / 2, clientY: vr.top + vr.height / 2 }); }
 
 // ------------------------------------------------------------------ shapes
 

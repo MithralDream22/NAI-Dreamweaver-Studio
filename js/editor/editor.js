@@ -12,7 +12,8 @@ import { modelByKey } from '../api/models.js';
 import * as gen from '../generate.js';
 import { seg } from '../ui/widgets.js';
 
-import { brushTool, colorButton } from './brush.js';
+import { brushTool } from './brush.js';
+import { buildColorBox } from './colorBox.js';
 import { maskTool, maskDisplay, maskOp } from './mask.js';
 import { selectTool, pasteFromClipboard } from './select.js';
 import { moveTool, buildLayersPanel } from './layers.js';
@@ -29,7 +30,9 @@ const MAX_UNDO = 40;
 
 export const E = new Emitter();
 let built = false;
-let root, viewEl, viewCv, vctx, panelEl, layersEl, hudEl, statusEl, titleEl, ribbonEl, optionsEl, posBox, posBtn, promptPanel;
+let root, viewEl, viewCv, vctx, toolBox, tbHead, tbQuick, tbDetail, colorBox, layersEl, hudEl, statusEl, titleEl, ribbonEl, posBox, posBtn, promptPanel;
+const edUi = Object.assign({ toolOpen: true, colorOpen: innerWidth > 900 }, (() => { try { return JSON.parse(localStorage.getItem('ndws.edui.v1')) || {}; } catch { return {}; } })());
+const saveEdUi = () => { try { localStorage.setItem('ndws.edui.v1', JSON.stringify(edUi)); } catch {} };
 let drawQueued = false;
 
 Object.assign(E, {
@@ -218,8 +221,9 @@ E.toScreen = (x, y) => {
 E.viewRect = () => viewCv.getBoundingClientRect();
 E.viewEl = () => viewEl;
 E.status = (t) => { statusEl.textContent = t || ''; };
-E.refreshPanel = () => { renderPanel(); renderOptions(); };
-E.refreshOptions = () => renderOptions();
+E.refreshPanel = () => renderPanel();
+E.refreshOptions = () => renderQuick();
+E.unfoldTools = () => { if (!edUi.toolOpen) { edUi.toolOpen = true; saveEdUi(); renderPanel(); } };
 let hudAnchor = null;
 E.setHud = (content, anchorDoc) => {
   if (!hudEl) return;
@@ -376,8 +380,13 @@ function statusPos() {
 
 E.fit = () => {
   const cw = viewEl.clientWidth, ch = viewEl.clientHeight;
-  const z = Math.min((cw - 40) / E.doc.w, (ch - 40) / E.doc.h, 4);
-  E.view.zoom = z; E.view.panX = (cw - E.doc.w * z) / 2; E.view.panY = (ch - E.doc.h * z) / 2;
+  // keep the image clear of the floating tool and colour boxes when there is room for it
+  let left = toolBox && !toolBox.classList.contains('hidden') ? toolBox.offsetWidth + 16 : 0;
+  let right = colorBox && !colorBox.el.classList.contains('hidden') ? colorBox.el.offsetWidth + 16 : 0;
+  if (cw - left - right < cw * 0.55) left = right = 0;
+  const aw = cw - left - right;
+  const z = Math.min((aw - 40) / E.doc.w, (ch - 40) / E.doc.h, 4);
+  E.view.zoom = z; E.view.panX = left + (aw - E.doc.w * z) / 2; E.view.panY = (ch - E.doc.h * z) / 2;
   E.requestDraw();
 };
 E.zoomAt = (sx, sy, factor) => {
@@ -554,6 +563,7 @@ function renderPosBox() {
 export function toggleCharPos(on = !E.charPos) {
   E.charPos = on;
   posBtn?.classList.toggle('on', on);
+  viewEl?.classList.toggle('charpos', on);
   if (on) E.setHud(null);
   renderPosBox();
   E.requestDraw();
@@ -589,28 +599,35 @@ export function setTool(id) {
   t.activate?.();
   ribbonEl.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === id));
   viewEl.style.cursor = t.cursor || 'crosshair';
-  renderPanel(); renderOptions();
+  renderPanel();
   E.requestDraw();
 }
 E.setTool = setTool;
 
+/** Tool options live in a floating box over the canvas that folds open downwards (no inner scrolling
+ *  unless it would run past the bottom of the view). Quick settings first, details below. */
 function renderPanel() {
-  if (!panelEl || !E.doc) return;
-  const keep = panelEl.scrollTop;
-  clear(panelEl);
+  if (!toolBox || !E.doc) return;
   const t = E.tool;
   if (!t) return;
-  panelEl.append(h('div.tp-head', h('span.tp-ic', t.icon), h('b.grow', t.label), t.key ? h('kbd', t.key) : null,
-    t.help ? h('button.icon-btn.sm', { title: 'How it works', on: { click: () => toast(t.help, { ms: 10000 }) } }, '?') : null));
-  if (t.panel) t.panel(panelEl); else panelEl.append(h('p.small.muted', 'No extra settings.'));
-  panelEl.scrollTop = keep;
+  clear(tbHead);
+  tbHead.append(h('span.tb-ic', t.icon), h('b.tb-title', t.label), t.key ? h('kbd', t.key) : null, h('span.grow'),
+    t.help ? h('button.icon-btn.sm', { title: 'How it works', on: { click: (e) => { e.stopPropagation(); toast(t.help, { ms: 10000 }); } } }, '?') : null,
+    h('span.tb-chev', { title: edUi.toolOpen ? 'Fold up' : 'Unfold' }, edUi.toolOpen ? '▴' : '▾'));
+  toolBox.classList.toggle('folded', !edUi.toolOpen);
+  const keep = tbDetail.parentElement.scrollTop;
+  renderQuick();
+  clear(tbDetail);
+  t.panel?.(tbDetail);
+  tbDetail.classList.toggle('hidden', !tbDetail.childElementCount);
+  tbDetail.parentElement.scrollTop = keep;
   E.emit('panel');
 }
-function renderOptions() {
-  if (!optionsEl || !E.doc) return;
-  clear(optionsEl);
-  E.tool?.options?.(optionsEl);
-  optionsEl.classList.toggle('empty', !optionsEl.childElementCount);
+function renderQuick() {
+  if (!tbQuick || !E.doc) return;
+  clear(tbQuick);
+  E.tool?.options?.(tbQuick);
+  tbQuick.classList.toggle('hidden', !tbQuick.childElementCount);
 }
 
 // ------------------------------------------------------------------ build UI
@@ -644,20 +661,23 @@ function build() {
       h('span.rb-ic', t.icon), h('span.rb-lb', t.short || t.label)));
     if (t.sepAfter) ribbonEl.append(h('span.rb-sep'));
   }
-  ribbonEl.append(h('span.grow'), colorButton());
-  optionsEl = h('div.ed-options');
 
   viewCv = h('canvas.view');
   vctx = viewCv.getContext('2d');
   hudEl = h('div.ed-hud.hidden');
   statusEl = h('div.ed-status');
   posBox = h('div.pos-box.hidden');
-  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, hudEl, statusEl, posBox);
-  panelEl = h('div.ed-tool-panel');
+  tbHead = h('div.tb-head', { title: 'Fold / unfold the tool options' });
+  tbHead.addEventListener('click', () => { edUi.toolOpen = !edUi.toolOpen; saveEdUi(); renderPanel(); });
+  tbQuick = h('div.tb-quick');
+  tbDetail = h('div.tb-detail');
+  toolBox = h('div.ed-toolbox', tbHead, h('div.tb-body', tbQuick, tbDetail));
+  colorBox = buildColorBox(E, { open: edUi.colorOpen, onToggle: (v) => { edUi.colorOpen = v; saveEdUi(); } });
+  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, toolBox, colorBox.el, hudEl, statusEl, posBox);
   layersEl = h('div.ed-layers');
-  const right = h('div.ed-right', panelEl, layersEl);
+  const right = h('div.ed-right', layersEl);
   promptPanel = buildPromptPanel({ onGenerate: runGenerate, onPositions: () => toggleCharPos(true), getDoc: () => E.doc });
-  root.append(top, ribbonEl, optionsEl, promptPanel.el, viewEl, right);
+  root.append(top, ribbonEl, promptPanel.el, viewEl, right);
   buildLayersPanel(layersEl);
 
   viewCv.addEventListener('pointerdown', onPointerDown);

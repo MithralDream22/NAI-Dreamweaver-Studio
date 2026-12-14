@@ -94,7 +94,7 @@ export const recompTool = {
       slider('Softness', 0, 1, 0.05, cfg.softness, (v) => { cfg.softness = v; save(); }),
       h('span.opt-sep'),
       seg([['result', 'Result'], ['tint', 'Tint'], ['peek', '👁 Peek']], cfg.view, (v) => { cfg.view = v; save(); E.requestDraw(); }),
-      h('button.btn.small.primary', { disabled: !snap, on: { click: apply } }, '✓ Apply'));
+      h('button.btn.small.primary', { disabled: !snap, title: 'Put the restored parts on a new layer (Enter)', on: { click: apply } }, '✓ Apply as layer'));
   },
   panel(el) {
     el.append(h('div.card.col', h('div.label', '1 · Snapshot'),
@@ -110,7 +110,6 @@ export const recompTool = {
         h('button.btn.small', { on: { click: () => { if (!snap) return; fitSnap(); strokes.push(cloneCanvas(rmask)); const x = rmask.getContext('2d'); const inv = makeCanvas(rmask.width, rmask.height), ix = inv.getContext('2d'); ix.fillStyle = '#fff'; ix.fillRect(0, 0, inv.width, inv.height); ix.globalCompositeOperation = 'destination-out'; ix.drawImage(rmask, 0, 0); x.globalCompositeOperation = 'copy'; x.drawImage(inv, 0, 0); x.globalCompositeOperation = 'source-over'; E.requestDraw(); } } }, '⇆ Invert'),
         h('button.btn.small', { on: { click: () => { if (!snap) return; fitSnap(); strokes.push(cloneCanvas(rmask)); const x = rmask.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, rmask.width, rmask.height); E.requestDraw(); } } }, '■ All'),
         h('button.btn.small', { on: { click: () => { if (!rmask) return; strokes.push(cloneCanvas(rmask)); rmask.getContext('2d').clearRect(0, 0, rmask.width, rmask.height); E.requestDraw(); } } }, '✕ Clear')),
-      h('p.small.muted', 'After every generation in the canvas, the version before it becomes the snapshot automatically.')),
-    h('button.btn.primary', { disabled: !snap, on: { click: apply } }, '✓ Apply as new layer (Enter)'));
+      h('p.small.muted', 'After every generation in the canvas, the version before it becomes the snapshot automatically.')));
   },
 };

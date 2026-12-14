@@ -309,10 +309,8 @@ export const maskTool = {
     el.append(
       seg([['pen', '✏️ Pen'], ['eraser', '🧽 Eraser']], ts.mode, setMode),
       h('kbd', { title: 'Switch pen / eraser' }, 'X'),
+      maskDisplayButton('🎨 Display ▾'),
       h('div.slider.compact', { title: 'Size ([ and ])' }, h('span.lbl', 'Size'), rng, num),
-      h('span.opt-sep'),
-      maskDisplayButton(),
-      h('span.opt-sep'),
       h('button.btn.small', { title: 'Invert mask (Shift+I)', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
       h('button.btn.small', { title: 'Mask everything', on: { click: () => maskOp('all') } }, '■ All'),
       h('button.btn.small.danger', { title: 'Clear mask (Delete)', on: { click: () => maskOp('clear') } }, '✕ Clear'));
@@ -320,19 +318,13 @@ export const maskTool = {
   panel(el) {
     const has = gen.maskHasContent(E.doc.mask);
     el.append(
-      h('p.small.muted', 'Hard pen, always 100% — the mask is snapped to NovelAI\'s 8×8 grid anyway. Masked area = what gets redrawn when you generate.'),
-      h('div.row', h('span.label.grow', 'Mask'), h('span.chip' + (has ? '.on' : ''), has ? 'active · Generate inpaints' : 'empty · Generate does Img2Img')),
-      h('div.label', 'Edit'),
+      h('div.row', h('span.chip' + (has ? '.on' : ''), has ? '● Mask set — Generate inpaints' : '○ No mask — Generate does Img2Img')),
       h('div.btn-grid',
         h('button.btn.small', { on: { click: () => maskOp('grow') } }, '⊕ Grow 8px'),
         h('button.btn.small', { on: { click: () => maskOp('shrink') } }, '⊖ Shrink 8px'),
-        h('button.btn.small', { title: 'Invert mask (Shift+I)', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
-        h('button.btn.small', { on: { click: () => maskOp('all') } }, '■ Mask all'),
         h('button.btn.small', { disabled: !hasSelection(), title: 'Add the current selection to the mask', on: { click: () => maskOp('fromSelection') } }, '⬚ + Selection'),
         h('button.btn.small', { disabled: !hasSelection(), title: 'Remove the current selection from the mask', on: { click: () => maskOp('subtractSelection') } }, '⬚ − Selection'),
-        h('button.btn.small', { title: 'Mask everything that is painted on the active layer', on: { click: () => maskOp('fromLayer') } }, '🗂 From layer'),
-        h('button.btn.small.danger', { on: { click: () => maskOp('clear') } }, '✕ Clear')),
-      h('div.row', h('span.label.grow', 'Display'), maskDisplayButton('🎨 Colour, pattern, border ▾')),
-      h('p.small.muted', 'H shows / hides the mask while other tools are active.'));
+        h('button.btn.small', { title: 'Mask everything that is painted on the active layer', on: { click: () => maskOp('fromLayer') } }, '🗂 From layer')),
+      h('p.small.muted', 'Hard pen at 100% — the mask is snapped to NovelAI\'s 8×8 grid anyway. H shows the mask while other tools are active.'));
   },
 };

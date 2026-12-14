@@ -457,18 +457,16 @@ export const selectTool = {
   },
   options(el) {
     el.append(h('div.opt-group', SHAPES.map(([id, ic, title]) => h('button.opt-btn' + (cfg.shape === id ? '.on' : ''), { title, on: { click: () => { cfg.shape = id; poly = null; saveCfg(); E.refreshPanel(); } } }, ic))),
-      h('span.opt-sep'));
+      h('span.small.muted', 'Shift adds · Alt subtracts'), h('span.opt-sep'));
     if (cfg.shape === 'wand') el.append(slider('Tolerance', 0, 100, 1, cfg.tolerance, (v) => { cfg.tolerance = v; saveCfg(); retuneLast({ tol: v }); }),
       switchEl('Inside outlines', cfg.fillInside, (v) => { cfg.fillInside = v; saveCfg(); }));
     if (cfg.shape === 'brush' || cfg.shape === 'erase') el.append(slider('Size', 2, 400, 1, cfg.brush, (v) => { cfg.brush = v; saveCfg(); }));
-    el.append(slider('Feather', 0, 30, 1, cfg.feather, (v) => { cfg.feather = v; selCanvasCache = null; saveCfg(); }),
-      h('span.small.muted', 'Shift adds · Alt subtracts'));
+    el.append(slider('Feather', 0, 30, 1, cfg.feather, (v) => { cfg.feather = v; selCanvasCache = null; saveCfg(); }));
   },
   panel(el) {
     const has = hasSelection();
     if (cfg.shape === 'wand') {
       el.append(h('div.col',
-        switchEl('Select inside outlines (line art)', cfg.fillInside, (v) => { cfg.fillInside = v; saveCfg(); }),
         slider('Gap close', 0, 12, 1, cfg.gap, (v) => { cfg.gap = v; saveCfg(); retuneLast({ gap: v }); }, { title: 'Bridge small breaks in the outline' }),
         slider('Grow', -8, 12, 1, cfg.grow, (v) => { cfg.grow = v; saveCfg(); retuneLast({ grow: v }); }),
         switchEl('Sample all layers', cfg.sampleAll, (v) => { cfg.sampleAll = v; src = null; saveCfg(); }, 'Look at the visible image (on) or only the active layer (off)'),

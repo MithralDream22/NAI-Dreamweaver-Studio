@@ -13,7 +13,7 @@ import * as gen from '../generate.js';
 
 export function buildPromptPanel({ onGenerate, onPositions, getDoc }) {
   const g = state.gen;
-  const modelSel = h('select.field.small-field');
+  const modelSel = h('select.field.small-field', { title: 'Model' });
   modelSel.addEventListener('change', () => setGen({ modelKey: modelSel.value }, 'editor'));
   const effort = seg([['high', 'High'], ['medium', 'Med']], g.effort, (v) => setGen({ effort: v }, 'editor'));
   effort.title = 'V5 Full effort';
@@ -74,7 +74,7 @@ export function buildPromptPanel({ onGenerate, onPositions, getDoc }) {
 
   const el = h('div.ed-prompt',
     h('div.ed-prompt-body',
-      h('div.row', modelSel, effort, h('button.icon-btn.mobile-only', { title: 'Close', on: { click: (e) => e.currentTarget.closest('#editor')?.classList.remove('prompt-open') } }, '✕')),
+      h('div.ed-model-row', modelSel, effort, h('button.icon-btn.mobile-only', { title: 'Close', on: { click: (e) => e.currentTarget.closest('#editor')?.classList.remove('prompt-open') } }, '✕')),
       h('div.card.col', tabs, promptBox, ucBox),
       secChars, i2iBox),
     h('div.ed-prompt-foot', progress, h('div.row', genBtn, cancelBtn)));
