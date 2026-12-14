@@ -1,0 +1,416 @@
+// Generation controller: turns app state into API jobs, runs them, stores results in history.
+// Parts adapted from NAIWeaver (https://github.com/ststoryweaver/NAIWeaver), MIT License,
+// Copyright (c) 2026 NAIWeaver Contributors — see LICENSES/NAIWeaver-MIT.txt.
+
+import { state, events } from './state.js';
+import { modelByKey, MAX_PIXELS, snap64, estimateAnlas } from './api/models.js';
+import { buildBody } from './api/request.js';
+import * as nai from './api/nai.js';
+import * as db from './db.js';
+import { readNaiMeta } from './png.js';
+import {
+  uid, blobToCanvas, canvasToBlob, canvasToBase64, blobToBase64, thumbBlob, makeCanvas, resizeCanvas, toast,
+  downloadBlob, bus,
+} from './util.js';
+
+// ------------------------------------------------------------------ img2img base (set from the viewer or the canvas editor)
+
+export const base = {
+  canvas: null,       // HTMLCanvasElement with the image to send
+  mask: null,         // HTMLCanvasElement (white = regenerate) or null
+  sourceId: null,     // history id it came from
+  meta: null,
+};
+export function setBase(canvas, { mask = null, sourceId = null, meta = null } = {}) {
+  base.canvas = canvas; base.mask = mask; base.sourceId = sourceId; base.meta = meta;
+  events.emit('base');
+}
+export function clearBase() { setBase(null); }
+export function maskHasContent(mask) {
+  if (!mask) return false;
+  const d = mask.getContext('2d').getImageData(0, 0, mask.width, mask.height).data;
+  for (let i = 3; i < d.length; i += 16) if (d[i] > 20) return true;
+  return false;
+}
+
+/** NovelAI wants white = inpaint, quantised to the 8x8 latent grid. */
+export function encodeMask(mask, w, h) {
+  const gw = Math.ceil(w / 8), gh = Math.ceil(h / 8);
+  const small = makeCanvas(gw, gh);
+  const sx = small.getContext('2d', { willReadFrequently: true });
+  // area-average then threshold low so any painted pixel in a block counts
+  sx.imageSmoothingQuality = 'high';
+  sx.drawImage(mask, 0, 0, gw, gh);
+  const img = sx.getImageData(0, 0, gw, gh);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const on = img.data[i + 3] > 8;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = on ? 255 : 0;
+    img.data[i + 3] = 255;
+  }
+  sx.putImageData(img, 0, 0);
+  const out = makeCanvas(w, h);
+  const ox = out.getContext('2d');
+  ox.imageSmoothingEnabled = false;
+  ox.drawImage(small, 0, 0, gw * 8, gh * 8);
+  return out;
+}
+
+// ------------------------------------------------------------------ assets (vibe / precise reference images)
+
+const procCache = new Map();
+export async function addAsset(blob, kind) {
+  const c = await blobToCanvas(blob);
+  const rec = { id: uid(), kind, blob, thumb: await thumbBlob(c, 320), w: c.width, h: c.height, encodings: {}, created: Date.now() };
+  await db.put('assets', rec);
+  return rec;
+}
+export const getAsset = (id) => db.get('assets', id);
+
+/** Vibe / V4.5 reference preprocessing: fit onto the nearest of three canvases, padded black. */
+async function padToCanvas(blob) {
+  const src = await blobToCanvas(blob);
+  const targets = [[1024, 1536], [1536, 1024], [1472, 1472]];
+  const ar = src.width / src.height;
+  const [tw, th] = targets.reduce((b, t) => (Math.abs(t[0] / t[1] - ar) < Math.abs(b[0] / b[1] - ar) ? t : b));
+  const s = Math.min(tw / src.width, th / src.height);
+  const out = makeCanvas(tw, th);
+  const x = out.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0, 0, tw, th);
+  const rw = Math.round(src.width * s), rh = Math.round(src.height * s);
+  x.drawImage(resizeCanvas(src, rw, rh), Math.floor((tw - rw) / 2), Math.floor((th - rh) / 2));
+  return canvasToBase64(out);
+}
+/** V5 Precise Reference: cover-crop to the nearest ~1 MP bucket. */
+const V5_BUCKETS = (() => {
+  const p = [];
+  for (let hh = 4096; hh >= 1024; hh -= 64) p.push([Math.floor(1048576 / (hh * 64)) * 64, hh]);
+  return [...p, ...p.slice(0, -1).reverse().map(([a, b]) => [b, a])];
+})();
+async function bucketV5(blob) {
+  const src = await blobToCanvas(blob);
+  const la = Math.log(src.width / src.height);
+  const [bw, bh] = V5_BUCKETS.reduce((b, t) => (Math.abs(la - Math.log(t[0] / t[1])) < Math.abs(la - Math.log(b[0] / b[1])) ? t : b));
+  const s = Math.max(bw / src.width, bh / src.height);
+  const rw = Math.max(bw, Math.round(src.width * s)), rh = Math.max(bh, Math.round(src.height * s));
+  const r = resizeCanvas(src, rw, rh);
+  const out = makeCanvas(bw, bh);
+  const x = out.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0, 0, bw, bh);
+  x.drawImage(r, -Math.floor((rw - bw) / 2), -Math.floor((rh - bh) / 2));
+  return canvasToBase64(out);
+}
+async function processed(assetId, kind) {
+  const key = assetId + ':' + kind;
+  if (procCache.has(key)) return procCache.get(key);
+  const a = await getAsset(assetId);
+  if (!a) return null;
+  const v = kind === 'v5' ? await bucketV5(a.blob) : await padToCanvas(a.blob);
+  procCache.set(key, v);
+  return v;
+}
+
+async function vibePayload(model, signal) {
+  if (!model.caps.vibeTransfer) return null;
+  const list = state.gen.vibes.filter((v) => v.enabled);
+  if (!list.length) return null;
+  const images = [], strengths = [], info = [];
+  for (const v of list) {
+    const a = await getAsset(v.assetId);
+    if (!a) continue;
+    const k = `${model.id}:${v.info.toFixed(2)}`;
+    if (!a.encodings[k]) {
+      toast(`Encoding vibe “${v.name || 'image'}” (costs 2 Anlas once)…`);
+      a.encodings[k] = await nai.encodeVibe(await padToCanvas(a.blob), model.id, v.info, signal);
+      await db.put('assets', a);
+    }
+    images.push(a.encodings[k]); strengths.push(v.strength); info.push(v.info);
+  }
+  return images.length ? { images, strengths, info } : null;
+}
+
+async function directorPayload(model) {
+  if (!model.caps.characterReference) return null;
+  const v5 = model.caps.preciseReferenceV5;
+  const list = state.gen.refs.filter((r) => r.enabled && (v5 || r.type !== 'costume'));
+  if (!list.length) return null;
+  const out = { images: [], descriptions: [], strengths: [], secondary: [], info: [] };
+  for (const r of list) {
+    const img = await processed(r.assetId, v5 ? 'v5' : 'v45');
+    if (!img) continue;
+    let cap = r.type;
+    if (v5 && r.type === 'character' && r.preferOutfit) cap = 'character_mainoutfit';
+    if (v5 && r.type === 'character&style' && r.preferOutfit === false) cap = 'character&style_anyoutfit';
+    out.images.push(img);
+    out.descriptions.push({ caption: { base_caption: cap, char_captions: [] }, legacy_uc: false });
+    out.strengths.push(Math.min(r.strength, v5 ? 5 : 1));
+    out.secondary.push(v5 ? 0 : 1 - (r.fidelity ?? 1));
+    out.info.push(1);
+  }
+  return out.images.length ? out : null;
+}
+
+// ------------------------------------------------------------------ job assembly
+
+export function promptParts(g = state.gen) {
+  const model = modelByKey(g.modelKey);
+  const q = model.quality.find((x) => x.id === g.qualityId) || model.quality[0];
+  const medium = model.effort && g.effort === 'medium';
+  const presetId = medium ? 'heavy' : g.ucPreset;
+  const preset = model.uc.find((u) => u.id === presetId) || model.uc[0];
+  const prompt = g.quality && q?.suffix ? (g.prompt.trim() ? g.prompt.trim().replace(/,\s*$/, '') + ', ' : '') + q.suffix : g.prompt;
+  const uc = [preset?.text, g.uc].filter((s) => s && s.trim()).join(', ');
+  return { model, prompt, uc, ucPresetText: preset?.text || '', medium };
+}
+
+export function activeCharacters(g = state.gen) {
+  const chars = g.characters.filter((c) => c.enabled && (c.prompt.trim() || c.uc.trim()));
+  const idx = new Map(chars.map((c, i) => [c.id, i]));
+  const interactions = g.interactions
+    .map((it) => ({ ...it, sources: it.sources.map((id) => idx.get(id)).filter((i) => i != null), targets: it.targets.map((id) => idx.get(id)).filter((i) => i != null) }))
+    .filter((it) => it.action.trim() && it.sources.length && (it.type === 'mutual' ? it.sources.length + it.targets.length >= 2 : it.targets.length));
+  return { chars: chars.map((c) => ({ prompt: c.prompt, uc: c.uc, center: { x: c.x, y: c.y } })), interactions };
+}
+
+export function randomSeed() { return Math.floor(Math.random() * 4294967295); }
+
+export function costEstimate() {
+  const g = state.gen;
+  const { model, medium } = promptParts(g);
+  const sub = lastSubscription;
+  let w = g.width, h = g.height, strength = 1;
+  if (base.canvas) { w = snap64(base.canvas.width); h = snap64(base.canvas.height); strength = g.i2i.strength; }
+  const refs = model.caps.characterReference ? g.refs.filter((r) => r.enabled).length : 0;
+  const vibes = model.caps.vibeTransfer && !refs ? g.vibes.filter((v) => v.enabled).length : 0;
+  const est = estimateAnlas({ width: w, height: h, steps: medium ? 14 : g.steps, isOpus: !!sub?.isOpus, strength, preciseRefs: refs, vibes, medium });
+  if (model.caps.opusUsageLimit && sub?.isOpus && est.free) est.v5Usage = true;
+  return est;
+}
+
+// ------------------------------------------------------------------ running
+
+let running = null;
+export let lastSubscription = null;
+export const isRunning = () => !!running;
+
+export async function refreshSubscription() {
+  lastSubscription = await nai.getSubscription();
+  events.emit('subscription', lastSubscription);
+  return lastSubscription;
+}
+
+export function cancel() { running?.abort(); }
+
+/**
+ * Run one generation. opts: {action?, canvas?, mask?, width?, height?, extra?: partial job, kind?, label?}
+ * Returns the saved history record.
+ */
+export async function generate(opts = {}) {
+  if (running) { toast('A generation is already running.'); return null; }
+  const g = state.gen;
+  const parts = promptParts(g);
+  const { model } = parts;
+  const { chars, interactions } = activeCharacters(g);
+  const seed = g.seed === '' || g.seed == null ? randomSeed() : Number(g.seed) >>> 0;
+
+  let action = opts.action || 'generate';
+  let width = g.width, height = g.height;
+  let image = null, mask = null;
+  const srcCanvas = opts.canvas ?? (opts.action === 'generate' ? null : base.canvas);
+  const srcMask = opts.mask !== undefined ? opts.mask : base.mask;
+  if (srcCanvas) {
+    width = snap64(srcCanvas.width); height = snap64(srcCanvas.height);
+    if (width * height > MAX_PIXELS) { const s = Math.sqrt(MAX_PIXELS / (width * height)); width = snap64(width * s - 32); height = snap64(height * s - 32); }
+    const sized = (srcCanvas.width === width && srcCanvas.height === height) ? srcCanvas : resizeCanvas(srcCanvas, width, height);
+    // flatten onto white unless V5 transparency is requested
+    const flat = makeCanvas(width, height);
+    const fx = flat.getContext('2d');
+    if (!(g.transparent && model.caps.transparency)) { fx.fillStyle = '#fff'; fx.fillRect(0, 0, width, height); }
+    fx.drawImage(sized, 0, 0);
+    image = await canvasToBase64(flat);
+    if (srcMask && maskHasContent(srcMask)) {
+      action = 'infill';
+      mask = await canvasToBase64(encodeMask(srcMask.width === width && srcMask.height === height ? srcMask : resizeCanvas(srcMask, width, height), width, height));
+    } else if (action === 'generate') action = 'img2img';
+  }
+
+  const ac = new AbortController();
+  running = ac;
+  events.emit('running', true);
+  try {
+    const job = {
+      modelKey: g.modelKey, effort: g.effort, action,
+      prompt: parts.prompt, uc: parts.uc, ucPresetText: parts.ucPresetText,
+      width, height, seed, steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule,
+      cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus, transparent: g.transparent,
+      characters: chars, interactions, useCoords: g.useCoords && chars.length > 0 ? true : undefined,
+      image, mask, strength: action === 'generate' ? undefined : g.i2i.strength, noise: g.i2i.noise, colorCorrect: g.i2i.colorCorrect,
+      ...opts.extra,
+    };
+    job.director = action === 'infill' && !model.caps.characterReferenceInfill ? null : await directorPayload(model);
+    if (!job.director) job.vibes = await vibePayload(model, ac.signal);
+    const body = buildBody(job);
+    const blob = await nai.generateImage(body, ac.signal);
+    const rec = await saveResult(blob, {
+      kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: g.effort, seed,
+      prompt: g.prompt, uc: g.uc, quality: g.quality, ucPreset: g.ucPreset,
+      characters: g.characters.map((c) => ({ ...c })), interactions: g.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] })),
+      steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule, cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus,
+      width, height, strength: job.strength, noise: job.noise, sourceId: base.sourceId,
+    });
+    setTimeout(refreshSubscription, 400);
+    return rec;
+  } catch (e) {
+    if (e.name === 'AbortError') toast('Generation cancelled.');
+    else { console.error(e); toast(e.message || String(e), { kind: 'error' }); }
+    return null;
+  } finally {
+    running = null;
+    events.emit('running', false);
+  }
+}
+
+// ------------------------------------------------------------------ enhance
+
+export function enhancePlan(w, h, cfg = state.settings.enhance) {
+  const model = modelByKey(cfg.modelKey);
+  const sw = snap64(w), sh = snap64(h);
+  const maxOk = model.caps.maxEnhance && sw * sh < MAX_PIXELS * 0.8;
+  if (cfg.scale === 'max' && maxOk) {
+    let ow, oh;
+    if (4 * sw * sh <= MAX_PIXELS) { ow = sw * 2; oh = sh * 2; } else { const k = Math.sqrt(MAX_PIXELS / (sw * sh)); ow = Math.floor(sw * k); oh = Math.floor(sh * k); }
+    return { reqW: sw, reqH: sh, outW: ow, outH: oh, max: true, model };
+  }
+  let s = cfg.scale === 'max' ? 1.5 : Number(cfg.scale) || 1;
+  while (s > 1 && snap64(w * s) * snap64(h * s) > MAX_PIXELS) s -= 0.5;
+  const rw = snap64(w * s), rh = snap64(h * s);
+  return { reqW: rw, reqH: rh, outW: rw, outH: rh, max: false, model, fellBack: cfg.scale === 'max' };
+}
+
+/** Enhance (upscale) an image. src = {blob} or {canvas}; meta = generation meta if known. */
+export async function enhance(src, meta = null) {
+  if (running) { toast('A generation is already running.'); return null; }
+  const cfg = state.settings.enhance;
+  const canvas = src.canvas || await blobToCanvas(src.blob);
+  const plan = enhancePlan(canvas.width, canvas.height, cfg);
+  if (plan.fellBack) toast('Image too large for Enhance “Max”, using the largest normal scale instead.');
+  const m = meta || {};
+  const g = state.gen;
+  const model = plan.model;
+  const q = model.quality[0];
+  const presetId = m.ucPreset || g.ucPreset;
+  const preset = model.uc.find((u) => u.id === presetId) || model.uc[0];
+  const rawPrompt = m.prompt ?? g.prompt;
+  const useQuality = m.quality ?? g.quality;
+  const prompt = useQuality ? (rawPrompt.trim() ? rawPrompt.trim().replace(/,\s*$/, '') + ', ' : '') + q.suffix : rawPrompt;
+  const uc = [preset?.text, m.uc ?? g.uc].filter((s) => s && s.trim()).join(', ');
+  const charsSrc = m.characters || g.characters;
+  const ixSrc = m.interactions || g.interactions;
+  const { chars, interactions } = activeCharacters({ characters: charsSrc, interactions: ixSrc });
+
+  const sized = (canvas.width === plan.reqW && canvas.height === plan.reqH) ? canvas : resizeCanvas(canvas, plan.reqW, plan.reqH);
+  const flat = makeCanvas(plan.reqW, plan.reqH);
+  const fx = flat.getContext('2d');
+  fx.fillStyle = '#fff'; fx.fillRect(0, 0, flat.width, flat.height); fx.drawImage(sized, 0, 0);
+
+  const ac = new AbortController();
+  running = ac;
+  events.emit('running', true);
+  try {
+    const seed = m.seed ?? randomSeed();
+    const body = buildBody({
+      modelKey: cfg.modelKey, effort: cfg.effort, action: 'img2img',
+      prompt, uc, ucPresetText: preset?.text || '',
+      width: plan.reqW, height: plan.reqH, seed, steps: Math.min(28, m.steps || 23), scale: m.scale ?? model.defaults.scale,
+      sampler: m.sampler || 'k_euler_ancestral', noiseSchedule: 'karras', cfgRescale: m.cfgRescale ?? 0,
+      characters: chars, interactions,
+      image: await canvasToBase64(flat), strength: cfg.strength, noise: cfg.noise, upscaledEnhance: plan.max,
+    });
+    const blob = await nai.generateImage(body, ac.signal);
+    const rec = await saveResult(blob, {
+      ...m, kind: 'enhance', model: body.model, modelKey: cfg.modelKey, effort: cfg.effort,
+      seed, strength: cfg.strength, noise: cfg.noise, enhanceScale: cfg.scale, width: plan.outW, height: plan.outH,
+      prompt: rawPrompt, uc: m.uc ?? g.uc, characters: charsSrc, interactions: ixSrc,
+    });
+    setTimeout(refreshSubscription, 400);
+    return rec;
+  } catch (e) {
+    if (e.name === 'AbortError') toast('Enhance cancelled.');
+    else { console.error(e); toast(e.message || String(e), { kind: 'error' }); }
+    return null;
+  } finally {
+    running = null;
+    events.emit('running', false);
+  }
+}
+
+// ------------------------------------------------------------------ director tools
+
+export async function directorTool(blob, reqType, extra = {}) {
+  if (running) { toast('A generation is already running.'); return null; }
+  const c = await blobToCanvas(blob);
+  const ac = new AbortController();
+  running = ac;
+  events.emit('running', true);
+  try {
+    const out = await nai.augmentImage({ image: await blobToBase64(blob), width: c.width, height: c.height, reqType, ...extra }, ac.signal);
+    return await saveResult(out, { kind: 'director:' + reqType });
+  } catch (e) {
+    if (e.name !== 'AbortError') toast(e.message || String(e), { kind: 'error' });
+    return null;
+  } finally { running = null; events.emit('running', false); }
+}
+
+// ------------------------------------------------------------------ history
+
+export async function saveResult(blob, meta) {
+  const c = await blobToCanvas(blob);
+  const rec = { id: uid(), created: Date.now(), blob, thumb: await thumbBlob(c, 320), w: c.width, h: c.height, meta, fav: false };
+  await db.put('images', rec);
+  bus.emit('history:add', rec);
+  if (state.settings.autoDownload) downloadBlob(blob, fileName(rec));
+  trimHistory();
+  return rec;
+}
+
+export async function importImage(file) {
+  const meta = await readNaiMeta(file).catch(() => null);
+  const blob = file.type === 'image/png' ? file : await canvasToBlob(await blobToCanvas(file));
+  return saveResult(blob, { kind: 'import', imported: meta ? naiMetaToOurs(meta) : null, name: file.name });
+}
+
+/** Converts NovelAI PNG "Comment" metadata to our meta shape (best effort). */
+export function naiMetaToOurs(c) {
+  const v4 = c.v4_prompt?.caption, v4n = c.v4_negative_prompt?.caption;
+  const chars = (v4?.char_captions || []).map((cc, i) => ({
+    id: uid(), name: '', prompt: stripIx(cc.char_caption), uc: v4n?.char_captions?.[i]?.char_caption || '',
+    x: cc.centers?.[0]?.x ?? 0.5, y: cc.centers?.[0]?.y ?? 0.5, enabled: true,
+  }));
+  const interactions = [];
+  (v4?.char_captions || []).forEach((cc, i) => {
+    for (const m of String(cc.char_caption).matchAll(/(source|target|mutual)#([^,]+)/g)) {
+      const act = m[2].trim();
+      let it = interactions.find((x) => x.action === act && (x.type === 'mutual') === (m[1] === 'mutual'));
+      if (!it) { it = { id: uid(), action: act, type: m[1] === 'mutual' ? 'mutual' : 'st', sources: [], targets: [] }; interactions.push(it); }
+      (m[1] === 'target' ? it.targets : it.sources).push(chars[i].id);
+    }
+  });
+  return {
+    prompt: v4?.base_caption ?? c.prompt ?? '', uc: v4n?.base_caption ?? c.uc ?? '', quality: false, ucPreset: 'none',
+    seed: c.seed, steps: c.steps, scale: c.scale, sampler: c.sampler, noiseSchedule: c.noise_schedule, cfgRescale: c.cfg_rescale,
+    width: c.width, height: c.height, characters: chars, interactions, model: c.request_type || c._source,
+  };
+}
+const stripIx = (s) => String(s || '').replace(/(source|target|mutual)#[^,]+,\s*/g, '');
+
+export function fileName(rec) {
+  const d = new Date(rec.created);
+  const p = (n) => String(n).padStart(2, '0');
+  const words = (rec.meta?.prompt || rec.meta?.kind || 'image').replace(/[^\p{L}\p{N} ]+/gu, ' ').trim().split(/\s+/).slice(0, 6).join('_');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${words || 'image'}${rec.meta?.seed != null ? '_' + rec.meta.seed : ''}.png`;
+}
+
+async function trimHistory() {
+  const lim = state.settings.historyLimit || 1500;
+  const list = await db.listByCreated('images', lim + 50);
+  for (const r of list.slice(lim)) if (!r.fav) await db.del('images', r.id);
+}

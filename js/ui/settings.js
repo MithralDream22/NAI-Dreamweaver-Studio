@@ -1,0 +1,97 @@
+// Settings dialog.
+import { h, clear, modal, toast, confirmDialog, downloadBlob, pickFiles, lsGet } from '../util.js';
+import { state, setSettings, events, saveAll } from '../state.js';
+import { THEMES, activeTheme, pickTheme, drawBackdrop, applyTheme } from '../themes.js';
+import { switchEl, slider, seg } from './widgets.js';
+import * as gen from '../generate.js';
+import * as db from '../db.js';
+
+export function openSettings() {
+  const s = state.settings;
+  const body = h('div.col');
+
+  // API key
+  const key = h('input.field', { type: 'password', value: s.apiKey, placeholder: 'pst-…', autocomplete: 'off', spellcheck: false });
+  const keyStatus = h('span.small.muted');
+  const test = async () => {
+    setSettings({ apiKey: key.value.trim() });
+    keyStatus.textContent = 'Checking…';
+    const sub = await gen.refreshSubscription();
+    keyStatus.textContent = !sub ? 'Could not reach NovelAI.' : sub.error ? 'Key rejected.' : `OK · ${sub.anlas.toLocaleString()} Anlas · tier ${sub.tier}${sub.isOpus ? ' (Opus)' : ''}`;
+  };
+  key.addEventListener('change', test);
+
+  // Themes
+  const themeGrid = h('div.theme-grid');
+  const drawThemes = () => {
+    clear(themeGrid);
+    const cur = activeTheme();
+    for (const t of THEMES) {
+      const cv = h('canvas');
+      const b = h('button.theme-sw' + (t.id === cur.id ? '.on' : ''), { title: t.name, on: { click: () => { pickTheme(t); drawThemes(); } } }, cv, h('span', t.name));
+      themeGrid.append(b);
+      requestAnimationFrame(() => drawBackdrop(cv, t, true));
+    }
+  };
+  drawThemes();
+
+  const sec = (title, ...kids) => h('div.card.col', h('div.label', title), ...kids);
+  body.append(
+    sec('NovelAI API key',
+      h('p.small.muted', 'Use a persistent API token from NovelAI (Account Settings → Get Persistent API Token). It is stored only in this browser.'),
+      h('div.row', key, h('button.btn', { on: { click: () => { key.type = key.type === 'password' ? 'text' : 'password'; } } }, '👁'), h('button.btn.primary', { on: { click: test } }, 'Check')),
+      keyStatus),
+    sec('Appearance',
+      switchEl('Follow system dark mode (pairs a day theme with a night theme)', s.followSystem, (v) => { setSettings({ followSystem: v }); applyTheme(); drawThemes(); }),
+      themeGrid),
+    sec('Models',
+      switchEl('Show Curated models', s.showCurated, (v) => setSettings({ showCurated: v })),
+      h('p.small.muted', 'Full models V5, V4.5 and V4 are always available. Curated models are hidden unless this is on.')),
+    sec('Enhance',
+      h('p.small.muted', 'Enhance upscales with V5 Full · High effort · strength 0.2 · noise 0 · Max by default, whatever model made the image. Change it with the ▾ next to the Enhance button.'),
+      h('button.btn.small', { on: { click: () => { setSettings({ enhance: { modelKey: 'v5', effort: 'high', strength: 0.2, noise: 0, scale: 'max' } }); toast('Enhance defaults restored.', { kind: 'ok' }); } } }, 'Reset Enhance to defaults')),
+    sec('Prompt editor',
+      switchEl('Tag autocomplete', s.autocomplete, (v) => setSettings({ autocomplete: v })),
+      h('div.row', h('span.small', 'Tag sources'),
+        switchEl('Danbooru', s.tagSources.danbooru, (v) => setSettings({ tagSources: { ...state.settings.tagSources, danbooru: v } })),
+        switchEl('e621', s.tagSources.e621, (v) => setSettings({ tagSources: { ...state.settings.tagSources, e621: v } }))),
+      switchEl('Insert tags with spaces instead of underscores', s.underscoreToSpace, (v) => setSettings({ underscoreToSpace: v })),
+      slider('Scroll step', 0.01, 0.25, 0.01, s.weightStep, (v) => setSettings({ weightStep: v }), { title: 'How much one wheel notch changes a weight group' }),
+      h('p.small.muted', h('kbd', 'Ctrl+B'), ' weights the selection as 1::text::. Hover a weighted part and scroll to change it (Shift = fine). ', h('kbd', 'Ctrl+↑/↓'), ' changes the part at the caret, ', h('kbd', 'Ctrl+Shift+B'), ' removes the weight.')),
+    sec('Canvas',
+      switchEl('Pen only: the mouse and fingers pan instead of painting', s.penOnly, (v) => setSettings({ penOnly: v })),
+      switchEl('Mouse wheel zooms', s.wheelZoom, (v) => setSettings({ wheelZoom: v }))),
+    sec('History',
+      switchEl('Download every new image automatically', s.autoDownload, (v) => setSettings({ autoDownload: v })),
+      slider('Keep up to', 100, 5000, 100, s.historyLimit, (v) => setSettings({ historyLimit: v }), { title: 'Older images are removed (favourites are kept)' }),
+      h('div.row',
+        h('button.btn.small', { on: { click: exportSettings } }, '⤓ Export settings & chunks'),
+        h('button.btn.small', { on: { click: importSettings } }, '⤒ Import'),
+        h('span.grow'),
+        h('button.btn.small.danger', { on: { click: async () => { if (await confirmDialog('Delete all history images (favourites too)?', 'Delete all', true)) { await db.clearStore('images'); location.reload(); } } } }, 'Clear history'))),
+    sec('About',
+      h('p.small', 'NAI Dreamweaver Studio is free and open-source software (GPL-3.0). Not affiliated with NovelAI / Anlatan. Built on NAIWeaver (MIT) and NovelAI Creative Studio; tag data from Danbooru and e621. See README for credits.'),
+      h('p.small.muted', 'Everything stays in this browser: your key, images, stamps and settings.')),
+  );
+  modal('Settings', body);
+}
+
+function exportSettings() {
+  saveAll();
+  const data = { app: 'nai-dreamweaver-studio', v: 1, settings: { ...state.settings, apiKey: undefined }, gen: state.gen, chunks: state.chunks, ui: state.ui };
+  downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), 'dreamweaver-settings.json');
+}
+async function importSettings() {
+  const [f] = await pickFiles('application/json,.json');
+  if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.app !== 'nai-dreamweaver-studio') throw new Error('Not a Dreamweaver settings file');
+    const key = state.settings.apiKey;
+    Object.assign(state.settings, d.settings || {}, { apiKey: key });
+    Object.assign(state.gen, d.gen || {});
+    Object.assign(state.chunks, d.chunks || {});
+    saveAll();
+    setTimeout(() => location.reload(), 300);
+  } catch (e) { toast(e.message, { kind: 'error' }); }
+}

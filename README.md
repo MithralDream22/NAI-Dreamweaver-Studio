@@ -1,0 +1,181 @@
+# NAI Dreamweaver Studio
+
+A free, open-source studio for **NovelAI image generation** that runs in your browser. It talks to the NovelAI API directly with your own API key and brings everything from the [NovelAI Creative Studio](https://github.com/MithralDream22/NovelAiCreativeStudio) userscripts into one interface: painting and inpaint masking in the same canvas, selections and a magic wand, layers, text, motion effects, Recomposite, a Danbooru + e621 tag library, characters with interactions, and one-click Enhance.
+
+> **Not affiliated with NovelAI / Anlatan.** You need a NovelAI subscription and a persistent API token. Generations cost what they cost on the NovelAI website (Opus "free" sizes stay free).
+
+---
+
+## Mission
+
+NAI Dreamweaver Studio is free and open-source software, built on the work of others. This is how we see that.
+
+### Not theft
+
+Everything changed or written here goes back to the public under FOSS licenses, the same way it reached us. NAI Dreamweaver Studio is published under the most permissive license its components allow.
+
+### Not plagiarism
+
+Credit belongs to the people whose work this stands on. Every project NAI Dreamweaver Studio builds on is listed below with its authors, its license and, where one exists, a way to support it. We take no glory for ourselves.
+
+### Why bother
+
+FOSS has had an ergonomics problem for decades: the code underneath is solid, but the interfaces on top often don't respect the user's time or intelligence. Gardiner Bryant puts it well in [Hammers Without Handles](https://gardinerbryant.com/hammers-without-handles-linux-ux-sucks/). Free software can compete with the best proprietary apps once its interfaces are designed with purpose, instead of resembling the controls of a German WW1 nuclear submarine. NAI Dreamweaver Studio is that attempt for AI image generation and editing.
+
+### Credits
+
+| Project | Author(s) | License | Support / donate |
+|---|---|---|---|
+| [NAIWeaver](https://github.com/ststoryweaver/NAIWeaver) — reference for the NovelAI API: request builder, model capability table, Precise Reference processing, Interactions editor, Enhance "Max" | ststoryweaver and NAIWeaver contributors | MIT | [GitHub](https://github.com/ststoryweaver/NAIWeaver) (star / contribute) |
+| [NovelAI Creative Studio](https://github.com/MithralDream22/NovelAiCreativeStudio) — Core, Brushworks, Layers, Text & Shapes, Recomposite, Motion & Impact FX, Character Chunks, Relocate Resolution Controls, Vibe Transfer two-column grid | MithralDream22 | GPL-3.0 | — |
+| [TrueScribe](https://github.com/MithralDream22/TrueScribe) — the nine themes (gradients and star backdrop) | MithralDream22 | MIT | — |
+| [Danbooru](https://danbooru.donmai.us) — tag list, aliases, tag-group wiki structure and tag wikis (fetched live) | Danbooru contributors | Wiki text CC BY-SA 4.0 | [Upgrade your account](https://danbooru.donmai.us/upgrade) |
+| [e621](https://e621.net) — tag list, aliases, tag-group wiki structure and tag wikis (fetched live) | e621 contributors | e621 Terms of Service | [e621.net](https://e621.net) |
+| [Caveat](https://fonts.google.com/specimen/Caveat), [Merriweather](https://fonts.google.com/specimen/Merriweather), [Barlow](https://fonts.google.com/specimen/Barlow) (Text tool, loaded from Google Fonts) | Pablo Impallari; Sorkin Type; Jeremy Tribby | SIL OFL 1.1 | — |
+| [NovelAI](https://novelai.net) — the image models this app drives | Anlatan | Proprietary service | [Subscribe](https://novelai.net) |
+
+NAI Dreamweaver Studio's own source code is GPL-3.0, because it contains code ported from NovelAI Creative Studio (GPL-3.0). Parts derived from NAIWeaver keep their MIT notice in the source. The bundled tag-group data (`data/*_groups.json`) contains tag names and headings from the Danbooru and e621 wikis; the Danbooru part is CC BY-SA 4.0.
+
+---
+
+## Getting started
+
+1. Open the app (see [Running it](#running-it)).
+2. ⚙️ **Settings → NovelAI API key**: paste a persistent API token (NovelAI → Account Settings → *Get Persistent API Token*) and press **Check**. Your Anlas balance appears at the top.
+3. Write a prompt and press **✨ Generate** or **Ctrl+Enter**.
+
+Everything stays in your browser: the key, history, stamps, chunks and settings. Nothing is sent anywhere except to NovelAI (generation) and, when you use the Tag Library, Danbooru / e621 (tag wikis).
+
+## Running it
+
+It is a static web page with no build step.
+
+- **GitHub Pages:** push this folder to a repository, then *Settings → Pages → Deploy from a branch → main / (root)*. Open `https://<you>.github.io/<repo>/`. It can be installed as an app from the browser menu (PWA) and works offline apart from generating.
+- **Locally:** run any static server in this folder, e.g. `python3 -m http.server 8000`, and open <http://localhost:8000>. Opening `index.html` as a file does not work (browsers block ES modules from `file://`).
+
+NovelAI's image API allows requests from any web page, so no proxy is needed.
+
+---
+
+## What it does
+
+### Generation (laid out like the NovelAI website)
+
+- **Models:** NAI Diffusion **V5 Full**, **V4.5 Full** and **V4 Full**. Curated models are hidden unless you switch on *Settings → Show Curated models*.
+- **V5 Full effort:** High (the normal model) or Medium (the distilled 14-step model, about 42% cheaper). Medium fixes steps, sampler and the Heavy undesired-content preset, as NovelAI does.
+- **Prompt / Undesired Content** tabs, quality tags, UC presets per model.
+- **Image size directly below the prompt** (from *Relocate Resolution Controls*): all NovelAI presets plus custom sizes (snapped to 64, capped at 3.1 MP), with the free-size hint.
+- **Characters:** up to 6 (V4/V4.5) or 32 (V5), reorder by dragging, per-character undesired content, positions on the 5×5 grid (V4/V4.5) or freely on a pad (V5), "AI's choice" or manual.
+- **Interactions editor** (after NAIWeaver): pick an action tag (with autocomplete), Source → Target or Mutual, any number of characters on each side. The dialog shows exactly what is sent (`source#hug`, `target#hug`, `mutual#…`).
+- **Vibe Transfer** in a two-column grid with **− / +** buttons for Information and Strength (±0.05, Shift ±0.01), a big yellow on/off toggle and a small delete button (from *Vibe Transfer two-column grid*). Encodings are cached, so each vibe is encoded once per model and setting.
+- **Precise Reference:** Character / Style / Character & Style / Outfit (V5), strength, fidelity (V4.5), "prefer same outfit" (V5).
+- **Image settings:** steps, guidance, rescale, seed (random / reuse last), sampler, noise schedule, Variety+, transparent background (V5).
+- **Cost on the button:** free, uses the V5 allowance, or the Anlas estimate (NovelAI's own formula).
+- **History** on the right: favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and seed back.
+- **Director Tools:** remove background, line art, sketch, colorize, emotion, declutter.
+
+### Prompt editor
+
+- **Strength in one gesture:** select text and press **Ctrl+B** (or the `::` button) to wrap it as `1::text::`. Then **hover over it and scroll**: each notch changes the strength by 0.05 (Shift: 0.01). The amount per notch is in Settings.
+- **Ctrl+↑ / Ctrl+↓** change the strength of the weighted part (or tag) at the caret; **Ctrl+Shift+B** removes the weight.
+- Weighted parts are tinted warm (stronger) or cool (weaker); `{ }` and `[ ]` are highlighted too.
+- **Autocomplete** from ~40,000 Danbooru and ~51,000 e621 tags with post counts and aliases (typing an alias finds the real tag). Artist tags are inserted as `artist:name`. Choose the sources in Settings.
+
+### Tag Library (🏷️)
+
+- The **tag group wikis of both sites** — [Danbooru tag groups](https://danbooru.donmai.us/wiki_pages/tag_groups) and the [e621 tag group index](https://e621.net/wiki_pages/1671) — with the same categories and headings, ~200 Danbooru and ~60 e621 group pages bundled for offline use.
+- Click a tag to add it to the prompt you were editing; **Shift+click** (or right-click) opens the tag's wiki, fetched live and cached.
+- Search tags and groups, and see which groups a tag belongs to.
+- **↻ Refresh from wiki** reloads any group page from the site.
+
+### Chunks (👥)
+
+From *Character Chunks*: a floating panel of saved prompt pieces with categories and search. **👤+** adds a chunk as a new character (name and prompt filled in), **⤵** inserts it at the caret, or drag a row into any prompt field. Save a character as a chunk from its ⋯ menu. Import / export as JSON.
+
+### Enhance (upscale)
+
+One click on **✨ Enhance** upscales the current image with **V5 Full, High effort, strength 0.2, noise 0, Max** — whatever model made the image. The settings are tucked behind the **▾** next to the button (model, effort, strength, noise, Max / 2× / 1.5× / 1×). The button's tooltip shows the output size and the Anlas estimate (Max always costs Anlas, even on Opus).
+
+### Canvas: paint, mask and inpaint together
+
+Open any image with **🎨 Canvas**. The canvas is a full painting workspace, and the **inpaint mask is always available**:
+
+- **Q** switches the brush between painting the **image** and painting the **mask**, keeping the brush, size and settings. Or switch on **"Also add strokes to the mask"** to paint and mark the area for regeneration in a single stroke.
+- The mask panel (Show/Hide with **H**, Invert, All, Clear, overlay colour and opacity) is under every tool. Selections can be sent to the mask (**🎭 → Mask**) and the mask turned into a selection.
+- The bottom bar generates straight from the canvas: **Img2Img** when there is no mask, **Inpaint** when there is (strength, noise / colour correct). The result replaces the canvas, and the previous version becomes the **Recomposite** snapshot so you can paint back parts you preferred.
+- **🖼️ Use as base** sends the canvas (and mask) to the sidebar's Image2Image card; **💾 Save** stores it in history.
+
+Tools (ported from the Creative Studio userscripts):
+
+| Tool | Key | What it does |
+|---|---|---|
+| 🖌️ **Brush** (Brushworks) | B, 1–7 | Taper pen, hard ink, soft airbrush, smudge, eraser (to transparent or background colour), flood fill (tolerance, edge grow, connected/all), eyedropper (or hold Alt). Pen pressure → size / opacity, stabilizer, hardness, blend modes, pen eraser end, Shift+click straight lines, `[ ]` size, X swap colours, D reset, HSV picker, recent colours, palette. |
+| ⬚ **Select & Move** (Core) | V / M / W | Rectangle, polygon, **outline-aware magic wand** (tolerance, gap close, grow, feather; Shift adds / Alt removes enclosed areas; drag sideways to tune), paint / erase selection. Cut, copy, Cut→Layer, Copy→Layer, fill, delete, invert, Ctrl+C / X / V (paste images from the clipboard), drop image files onto the canvas. Floating objects: move, scale, rotate (Shift snaps 15°), flip, ratio lock, opacity, 📌 Stamp copy, → Layer, Enter / Esc. |
+| ▤ **Layers** | L | An editable object layer: select, transform, reorder, duplicate, hide, rename, commit one or all into the image (undoable). Brush strokes go under the objects. |
+| 🔤 **Text** | T | Multi-line text, Caveat / Merriweather / Barlow and more, bold, italic, alignment, fill, outline, opacity, **perspective warp** with four corner pins. |
+| ⬛ **Shapes** | U | Rectangle (rounded), ellipse, line, arrow; fill / outline; Shift constrains; settings apply live. |
+| ⚡ **Motion & Impact FX** | K | Motion lines, smears (auto-sampled colour + darker outline), impact spikes, shockwaves (zig-zag fan or rays, auto contrast + halo), tremble marks. Staged as a batch: Enter commits, Backspace undoes the last. |
+| ♻️ **Recomposite** | R | Snapshot (automatic after each generation, or manual / loaded), paint what to restore with size, softness and strength, Result / Tint / Peek views, Apply. |
+| 📌 **Stamp Library** | S | Saved snippets in folders, favourites, search, sort, drag onto folder chips, arm a stamp and click to place copies, JSON export / import. |
+| #️⃣ 📏 📐 **Guides** | — | Rule of thirds, ruler (distance + angle, Shift snaps), perspective guides: one-point, two-point, dual mirrored, tri-axis, with draggable vanishing points. |
+
+Navigation: wheel zooms (or Ctrl+wheel if you turn that off), middle mouse or Space+drag pans, two fingers pan and pinch on touch screens, Shift+F fits. Middle-click never pastes. **Pen only** (Settings) makes the mouse and fingers pan while only the pen paints. Undo / redo: Ctrl+Z / Ctrl+Y (40 steps).
+
+### Extend Canvas (⤢)
+
+Grow an image to one of NovelAI's aspect ratios — by default the free **832×1216**, **1216×832** and **1024×1024** shapes, or any other NovelAI size:
+
+1. Pick the target shape and how much room to add; optionally shrink the original.
+2. **Drag the original** to where you want it (or use the 9 position buttons).
+3. Fill the new area with a blurred copy of the image, stretched edges, grey, white or black.
+4. The new area (plus an adjustable overlap into the original, feathered) is **masked for inpainting**.
+5. The whole canvas is **scaled down to the target resolution** (e.g. back to 832×1216), so it goes straight into the canvas or the Image2Image card, ready to inpaint at a free size.
+
+---
+
+## Shortcuts
+
+| Where | Keys |
+|---|---|
+| Anywhere | **Ctrl+Enter** generate · ← / → browse history |
+| Prompt | **Ctrl+B** weight selection · hover + **wheel** change strength · **Ctrl+↑/↓** · **Ctrl+Shift+B** unweight · **Ctrl+Space** autocomplete · Tab / Enter accept |
+| Canvas | **Q** image ⇄ mask · **H** show / hide mask · B V M W L T U K R S tools · Enter commit · Esc discard / back to brush · Ctrl+Z / Ctrl+Y · Ctrl+Enter generate · Space+drag pan · Shift+F fit |
+
+## Where your data is stored
+
+| Data | Storage |
+|---|---|
+| API key, settings, current prompt and characters, chunks | `localStorage` (`ndws.*`) |
+| History images, vibe / reference images and vibe encodings, stamps, tag-wiki cache | IndexedDB `nai-dreamweaver-studio` |
+
+Clearing the site data for the page removes all of it. *Settings → Export settings & chunks* makes a backup (without the API key); stamps have their own export.
+
+## Updating the tag data
+
+`data/` holds a snapshot of the Danbooru and e621 tag lists and tag groups. To refresh it:
+
+```sh
+python3 tools/build_tag_data.py            # everything (about 10 minutes, rate-limited)
+python3 tools/build_tag_data.py --groups-only
+python3 tools/build_tag_data.py --tags-only e621
+```
+
+Single group pages can also be refreshed from inside the Tag Library.
+
+## Project layout
+
+```
+index.html, css/app.css, sw.js, manifest.webmanifest
+js/main.js            entry point
+js/state.js           settings + current generation state (localStorage)
+js/db.js              IndexedDB wrapper
+js/themes.js          TrueScribe themes and backdrop
+js/generate.js        jobs, Enhance, Director Tools, history, vibe / reference processing
+js/api/               NovelAI client, model table, request builder
+js/ui/                sidebar, prompt editor, characters & interactions, references, stage & history,
+                      settings, chunks, tag library, widgets
+js/editor/            canvas editor (shell, brush, select, transform, layers, text & shapes, FX,
+                      recomposite, guides, stamps, extend)
+js/tags/tags.js       tag search, wiki fetching, tag-group parsing
+tools/build_tag_data.py
+```

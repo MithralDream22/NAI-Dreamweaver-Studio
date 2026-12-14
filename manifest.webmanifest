@@ -1,0 +1,14 @@
+{
+  "name": "NAI Dreamweaver Studio",
+  "short_name": "Dreamweaver",
+  "description": "Free, open-source NovelAI image generation studio with painting, inpainting and a tag library.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1B2A5E",
+  "theme_color": "#3A3074",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

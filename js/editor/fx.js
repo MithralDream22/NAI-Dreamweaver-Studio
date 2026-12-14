@@ -1,0 +1,380 @@
+// Motion & Impact FX — motion lines, smears, impact spikes, shockwaves, tremble marks.
+// Geometry and rendering ported from the "Motion & Impact FX" userscript.
+
+import { h, clamp, hexToRgb, rgbToHex, lsGet, lsSet, debounce } from '../util.js';
+import { slider, switchEl, seg } from '../ui/widgets.js';
+
+let E = null;
+const C = lsGet('ndws.fx.v1', {});
+const motion = Object.assign({ color: '#000000', maxWidth: 6, taper: 'dual', echoes: 2, echoSpacing: 10, smoothing: 2, opacity: 1 }, C.motion);
+const smear = Object.assign({ autoSample: true, manualColor: '#f5b89a', maxWidth: 28, outlineWidth: 2, taper: 'tail', openBase: true, tipFade: 0.35, opacity: 1 }, C.smear);
+const spike = Object.assign({ autoFill: true, fillColor: '#f5b89a', outlineColor: '#000000', baseWidth: 20, outlineWidth: 4, bend: 0, cluster: 1, opacity: 1 }, C.spike);
+const shock = Object.assign({ subStyle: 'zigzag', colorMode: 'auto', customColor: '#ffffff', halo: true, spreadDeg: 130, count: 9, innerGap: 20, irregularity: 0.65, lineWidth: 4, tipFade: 0.35, opacity: 1 }, C.shock);
+const tremble = Object.assign({ style: 'jagged', color: '#000000', maxWidth: 3, echoes: 2, echoSpacing: 8, shakeAmp: 4, wavelength: 18, tickCount: 3, opacity: 1 }, C.tremble);
+let mode = C.mode || 'SPIKES';
+const save = debounce(() => lsSet('ndws.fx.v1', { motion, smear, spike, shock, tremble, mode }), 200);
+
+const MODES = [
+  ['MOTION', '〰️', 'Motion', 'Drag along the path of movement. Lines are smoothed and tapered automatically.'],
+  ['SMEAR', '💨', 'Smear', 'Start on a limb or object and drag along its motion. The colour is sampled where you start; a darker outline is added.'],
+  ['SPIKES', '✴️', 'Spikes', 'Press on an outline and drag outward to the tip. The fill colour is sampled from inside the shape.'],
+  ['SHOCKWAVE', '⚡', 'Shock', 'Press at the impact point and drag in the blast direction. Distance sets the reach.'],
+  ['TREMBLE', '📳', 'Tremble', 'Drag alongside a shaking limb or outline to add vibration marks.'],
+];
+
+let items = [], preview = null, drag = null, seeds = [];
+
+// ------------------------------------------------------------------ colour helpers
+const hexA = (hex, a) => { const { r, g, b } = hexToRgb(hex); return `rgba(${r},${g},${b},${a})`; };
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b); let hh = 0, s = 0; const l = (mx + mn) / 2;
+  if (mx !== mn) { const d = mx - mn; s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn); hh = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; hh /= 6; }
+  return { h: hh, s, l };
+}
+function hslToRgb(hh, s, l) {
+  if (!s) return { r: l * 255, g: l * 255, b: l * 255 };
+  const f = (p, q, t) => { if (t < 0) t += 1; if (t > 1) t -= 1; if (t < 1 / 6) return p + (q - p) * 6 * t; if (t < 1 / 2) return q; if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6; return p; };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+  return { r: f(p, q, hh + 1 / 3) * 255, g: f(p, q, hh) * 255, b: f(p, q, hh - 1 / 3) * 255 };
+}
+function darker(hex) { const { r, g, b } = hexToRgb(hex); const { h: hh, s, l } = rgbToHsl(r, g, b); const o = hslToRgb(hh, Math.min(1, s * 1.15), clamp(l * 0.34, 0.05, 0.28)); return rgbToHex(o.r, o.g, o.b); }
+function imgData(x, y, w, hh) { return E.doc.image.getContext('2d', { willReadFrequently: true }).getImageData(x, y, w, hh).data; }
+function samplePatch(pt, radius = 6, skipDark = 58) {
+  const sx = Math.max(0, Math.floor(pt.x - radius)), sy = Math.max(0, Math.floor(pt.y - radius));
+  const sw = Math.min(E.doc.w - sx, radius * 2 + 1), sh = Math.min(E.doc.h - sy, radius * 2 + 1);
+  if (sw <= 0 || sh <= 0) return null;
+  const d = imgData(sx, sy, sw, sh), valid = [], all = [];
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 40) continue;
+    const c = { r: d[i], g: d[i + 1], b: d[i + 2] };
+    all.push(c);
+    if (0.299 * c.r + 0.587 * c.g + 0.114 * c.b >= skipDark) valid.push(c);
+  }
+  const pool = valid.length ? valid : all;
+  if (!pool.length) return null;
+  const s = pool.reduce((a, c) => ({ r: a.r + c.r, g: a.g + c.g, b: a.b + c.b }), { r: 0, g: 0, b: 0 });
+  return rgbToHex(s.r / pool.length, s.g / pool.length, s.b / pool.length);
+}
+function sampleInterior(base, dir) {
+  const R = 32, sx = Math.max(0, Math.floor(base.x - R)), sy = Math.max(0, Math.floor(base.y - R));
+  const sw = Math.min(E.doc.w - sx, R * 2), sh = Math.min(E.doc.h - sy, R * 2);
+  if (sw <= 0 || sh <= 0) return spike.fillColor;
+  const d = imgData(sx, sy, sw, sh), perp = { x: -dir.y, y: dir.x }, out = [];
+  let fb = null;
+  for (let k = 4; k <= 26 && out.length < 5; k += 2) for (const lat of [0, -3, 3]) {
+    const px = Math.round(base.x - dir.x * k + perp.x * lat) - sx, py = Math.round(base.y - dir.y * k + perp.y * lat) - sy;
+    if (px < 0 || py < 0 || px >= sw || py >= sh) continue;
+    const i = (py * sw + px) * 4;
+    if (d[i + 3] < 40) continue;
+    const c = { r: d[i], g: d[i + 1], b: d[i + 2] };
+    fb = fb || c;
+    if (0.299 * c.r + 0.587 * c.g + 0.114 * c.b >= 65) { out.push(c); if (out.length >= 5) break; }
+  }
+  const ch = out.length ? out : fb ? [fb] : [];
+  if (!ch.length) return spike.fillColor;
+  const s = ch.reduce((a, c) => ({ r: a.r + c.r, g: a.g + c.g, b: a.b + c.b }), { r: 0, g: 0, b: 0 });
+  return rgbToHex(s.r / ch.length, s.g / ch.length, s.b / ch.length);
+}
+function autoContrast(pt) { const a = samplePatch(pt, 20, 0); if (!a) return '#ffffff'; const { r, g, b } = hexToRgb(a); return 0.299 * r + 0.587 * g + 0.114 * b > 142 ? '#000000' : '#ffffff'; }
+
+// ------------------------------------------------------------------ geometry
+function chaikin(pts, it) {
+  if (pts.length < 3 || it <= 0) return pts.slice();
+  let cur = pts.slice();
+  for (let k = 0; k < it; k++) {
+    const n = [cur[0]];
+    for (let i = 0; i < cur.length - 1; i++) {
+      const a = cur[i], b = cur[i + 1];
+      if (i > 0) n.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
+      if (i < cur.length - 2) n.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
+    }
+    n.push(cur[cur.length - 1]); cur = n;
+  }
+  return cur;
+}
+function resample(pts, step = 4) {
+  if (pts.length < 2) return pts.slice();
+  const out = [pts[0]]; let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    let a = pts[i - 1]; const b = pts[i];
+    let len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 1e-4) continue;
+    while (acc + len >= step) { const t = (step - acc) / len; const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; out.push(p); a = p; len = Math.hypot(b.x - a.x, b.y - a.y); acc = 0; }
+    acc += len;
+  }
+  const last = pts[pts.length - 1], prev = out[out.length - 1];
+  if (Math.hypot(last.x - prev.x, last.y - prev.y) > 0.5) out.push(last);
+  return out;
+}
+function offsetLine(pts, off, trim = 0) {
+  if (pts.length < 2) return pts.slice();
+  const n = pts.length, s = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
+    s.push({ x: pts[i].x + (-dy / l) * off, y: pts[i].y + (dx / l) * off });
+  }
+  if (trim > 0 && s.length > 6) { const c = Math.floor((s.length * trim) / 2); return s.slice(c, s.length - c); }
+  return s;
+}
+function edges(pts, wFn) {
+  const n = pts.length, L = [], R = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
+    const nx = -dy / l, ny = dx / l, hw = Math.max(0, wFn(i / (n - 1))) / 2;
+    L.push({ x: pts[i].x + nx * hw, y: pts[i].y + ny * hw }); R.push({ x: pts[i].x - nx * hw, y: pts[i].y - ny * hw });
+  }
+  return { L, R };
+}
+function ribbon(ctx, pts, wFn, fill) {
+  if (!pts || pts.length < 2) return;
+  const { L, R } = edges(pts, wFn);
+  ctx.beginPath(); ctx.moveTo(L[0].x, L[0].y);
+  for (let i = 1; i < L.length; i++) ctx.lineTo(L[i].x, L[i].y);
+  for (let i = R.length - 1; i >= 0; i--) ctx.lineTo(R[i].x, R[i].y);
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+}
+function fadeGrad(ctx, p0, p1, hex, fade) {
+  if (!fade || Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1.5) return hex;
+  const g = ctx.createLinearGradient(p0.x, p0.y, p1.x, p1.y);
+  g.addColorStop(0, hexA(hex, 1)); g.addColorStop(0.55, hexA(hex, 1 - fade * 0.25)); g.addColorStop(1, hexA(hex, Math.max(0, 1 - fade)));
+  return g;
+}
+function quad(p0, c, p1, n = 14) {
+  const o = [];
+  for (let i = 0; i <= n; i++) { const t = i / n, m = 1 - t; o.push({ x: m * m * p0.x + 2 * m * t * c.x + t * t * p1.x, y: m * m * p0.y + 2 * m * t * c.y + t * t * p1.y }); }
+  return o;
+}
+
+// ------------------------------------------------------------------ item builders
+function buildMotion(raw) {
+  const sm = resample(chaikin(raw, motion.smoothing), 3.5), strokes = [];
+  for (let i = 0; i < motion.echoes; i++) {
+    const pts = i === 0 ? sm : offsetLine(sm, i * motion.echoSpacing, i * 0.12);
+    if (pts.length >= 2) strokes.push({ pts, maxWidth: motion.maxWidth * Math.pow(0.84, i) });
+  }
+  return { kind: 'MOTION', color: motion.color, taper: motion.taper, opacity: motion.opacity, strokes };
+}
+function buildSmear(raw, fill) {
+  let pts = resample(chaikin(raw, 2), 3.5);
+  if (pts.length < 2) return null;
+  if (smear.openBase) {
+    const dx = pts[1].x - pts[0].x, dy = pts[1].y - pts[0].y, l = Math.hypot(dx, dy) || 1, ins = Math.max(2.5, smear.outlineWidth * 1.2);
+    pts = [{ x: pts[0].x - (dx / l) * ins, y: pts[0].y - (dy / l) * ins }, ...pts];
+  }
+  return { kind: 'SMEAR', pts, fillColor: fill, outlineColor: darker(fill), ...pick(smear, ['maxWidth', 'outlineWidth', 'taper', 'openBase', 'tipFade', 'opacity']) };
+}
+const pick = (o, ks) => Object.fromEntries(ks.map((k) => [k, o[k]]));
+function oneSpike(base, tip, ws, bend) {
+  const dx = tip.x - base.x, dy = tip.y - base.y, len = Math.hypot(dx, dy);
+  if (len < 4) return null;
+  const dir = { x: dx / len, y: dy / len }, perp = { x: -dir.y, y: dir.x };
+  const bw = spike.baseWidth * ws, ow = Math.max(0.5, spike.outlineWidth * (0.7 + 0.3 * ws)), ins = Math.max(3, ow * 1.1);
+  const bi = { x: base.x - dir.x * ins, y: base.y - dir.y * ins };
+  const bL = { x: bi.x + perp.x * bw / 2, y: bi.y + perp.y * bw / 2 }, bR = { x: bi.x - perp.x * bw / 2, y: bi.y - perp.y * bw / 2 };
+  const bp = len * bend;
+  return { baseL: bL, baseR: bR, ctrlL: { x: (bL.x + tip.x) / 2 + perp.x * bp, y: (bL.y + tip.y) / 2 + perp.y * bp }, ctrlR: { x: (bR.x + tip.x) / 2 + perp.x * bp, y: (bR.y + tip.y) / 2 + perp.y * bp }, tip, ow };
+}
+function buildSpikes(base, tip, fill) {
+  const dx = tip.x - base.x, dy = tip.y - base.y, len = Math.hypot(dx, dy);
+  if (len < 6) return null;
+  const dir = { x: dx / len, y: dy / len }, perp = { x: -dir.y, y: dir.x }, s = [];
+  const m = oneSpike(base, tip, 1, spike.bend); if (m) s.push(m);
+  if (spike.cluster >= 2) { const o = spike.baseWidth * 0.95, b1 = { x: base.x + perp.x * o, y: base.y + perp.y * o }; const t = oneSpike(b1, { x: b1.x + (dir.x * 0.92 + perp.x * 0.22) * len * 0.62, y: b1.y + (dir.y * 0.92 + perp.y * 0.22) * len * 0.62 }, 0.72, spike.bend * 0.8); if (t) s.push(t); }
+  if (spike.cluster >= 3) { const o = -spike.baseWidth * 0.95, b2 = { x: base.x + perp.x * o, y: base.y + perp.y * o }; const t = oneSpike(b2, { x: b2.x + (dir.x * 0.92 - perp.x * 0.22) * len * 0.48, y: b2.y + (dir.y * 0.92 - perp.y * 0.22) * len * 0.48 }, 0.58, spike.bend * 0.8); if (t) s.push(t); }
+  return { kind: 'SPIKES', fillColor: fill, outlineColor: spike.outlineColor, opacity: spike.opacity, spikes: s };
+}
+function buildShock(o, p, auto) {
+  const dx = p.x - o.x, dy = p.y - o.y, dist = Math.hypot(dx, dy);
+  if (dist < 10) return null;
+  const ca = Math.atan2(dy, dx), spread = (shock.spreadDeg * Math.PI) / 180, n = shock.count, rIn = shock.innerGap, reach = Math.max(rIn + 18, dist), irr = shock.irregularity;
+  const color = shock.colorMode === 'white' ? '#ffffff' : shock.colorMode === 'black' ? '#000000' : shock.colorMode === 'custom' ? shock.customColor : auto;
+  const S = (i) => seeds[i] ?? 0.5, legs = [];
+  if (shock.subStyle === 'zigzag') {
+    const vs = [], ps = [], a0 = ca - spread / 2, st = spread / n;
+    for (let i = 0; i <= n; i++) {
+      const va = a0 + i * st + (S(i * 2) - 0.5) * st * 0.28 * irr, vr = rIn * (1 + (S(i * 2 + 1) - 0.5) * 0.25 * irr);
+      vs.push({ x: o.x + Math.cos(va) * vr, y: o.y + Math.sin(va) * vr });
+      if (i < n) {
+        const pa = a0 + (i + 0.5) * st + (S(i * 2 + 20) - 0.5) * st * 0.35 * irr;
+        const alt = i % 2 === 0 ? 0.55 + S(i + 40) * 0.45 : 0.22 + S(i + 40) * 0.42;
+        const pr = rIn + (reach - rIn) * ((1 - irr) * 0.85 + irr * alt);
+        ps.push({ x: o.x + Math.cos(pa) * pr, y: o.y + Math.sin(pa) * pr });
+      }
+    }
+    for (let i = 0; i < n; i++) { legs.push({ valley: vs[i], peak: ps[i] }); legs.push({ valley: vs[i + 1], peak: ps[i] }); }
+  } else {
+    const a0 = ca - spread / 2, st = n > 1 ? spread / (n - 1) : 0;
+    for (let i = 0; i < n; i++) {
+      const ang = (n === 1 ? ca : a0 + i * st) + (S(i) - 0.5) * st * 0.3 * irr;
+      const alt = i % 2 === 0 ? 0.55 + S(i + 40) * 0.45 : 0.28 + S(i + 40) * 0.45;
+      const vr = rIn * (1 + (S(i + 20) - 0.5) * 0.3 * irr), pr = rIn + (reach - rIn) * ((1 - irr) * 0.88 + irr * alt);
+      legs.push({ valley: { x: o.x + Math.cos(ang) * vr, y: o.y + Math.sin(ang) * vr }, peak: { x: o.x + Math.cos(ang) * pr, y: o.y + Math.sin(ang) * pr } });
+    }
+  }
+  return { kind: 'SHOCKWAVE', color, halo: shock.halo, lineWidth: shock.lineWidth, tipFade: shock.tipFade, opacity: shock.opacity, legs };
+}
+function buildTremble(raw) {
+  const base = resample(chaikin(raw, 2), 3);
+  if (base.length < 3) return null;
+  const strokes = [];
+  if (tremble.style === 'jagged') {
+    const wl = Math.max(6, tremble.wavelength);
+    for (let e = 0; e < tremble.echoes; e++) {
+      const op = e === 0 ? base : offsetLine(base, e * tremble.echoSpacing, e * 0.1);
+      if (op.length < 3) continue;
+      const out = []; let acc = 0;
+      for (let i = 0; i < op.length; i++) {
+        if (i > 0) acc += Math.hypot(op[i].x - op[i - 1].x, op[i].y - op[i - 1].y);
+        const a = op[Math.max(0, i - 1)], b = op[Math.min(op.length - 1, i + 1)], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
+        const wave = Math.sin((acc / wl) * Math.PI * 2 + e * 1.4) * tremble.shakeAmp * Math.pow(0.85, e) * Math.sin((Math.PI * i) / (op.length - 1));
+        out.push({ x: op[i].x + (-dy / l) * wave, y: op[i].y + (dx / l) * wave });
+      }
+      strokes.push({ pts: out, maxWidth: tremble.maxWidth * Math.pow(0.88, e) });
+    }
+  } else {
+    const t = Math.max(1, tremble.tickCount);
+    for (let e = 0; e < tremble.echoes; e++) {
+      const op = e === 0 ? base : offsetLine(base, e * tremble.echoSpacing, e * 0.08);
+      if (op.length < 4) continue;
+      const seg = op.length / t;
+      for (let k = 0; k < t; k++) {
+        const s = Math.floor(k * seg + (t > 1 ? seg * 0.08 : 0)), en = Math.min(op.length, Math.ceil((k + 1) * seg - (t > 1 ? seg * 0.08 : 0)));
+        const sl = op.slice(s, en);
+        if (sl.length >= 2) strokes.push({ pts: sl, maxWidth: tremble.maxWidth * Math.pow(0.88, e) });
+      }
+    }
+  }
+  return { kind: 'TREMBLE', color: tremble.color, opacity: tremble.opacity, strokes };
+}
+
+function render(ctx, it) {
+  if (!it) return;
+  ctx.save();
+  ctx.globalAlpha *= it.opacity ?? 1;
+  if (it.kind === 'MOTION') {
+    const wFn = it.taper === 'whip' ? (t, m) => m * Math.pow(1 - t, 0.85) : (t, m) => m * Math.pow(Math.sin(Math.PI * t), 0.75);
+    for (const s of it.strokes) ribbon(ctx, s.pts, (t) => wFn(t, s.maxWidth), it.color);
+  } else if (it.kind === 'SMEAR') {
+    const pts = it.pts, wFn = it.taper === 'dual' ? (t) => it.maxWidth * Math.pow(Math.sin(Math.PI * t), 0.65) : (t) => it.maxWidth * Math.pow(1 - t, 0.72);
+    const { L, R } = edges(pts, wFn), a = pts[0], b = pts[pts.length - 1];
+    ctx.beginPath(); ctx.moveTo(L[0].x, L[0].y);
+    for (let i = 1; i < L.length; i++) ctx.lineTo(L[i].x, L[i].y);
+    for (let i = R.length - 1; i >= 0; i--) ctx.lineTo(R[i].x, R[i].y);
+    ctx.closePath(); ctx.fillStyle = fadeGrad(ctx, a, b, it.fillColor, it.tipFade); ctx.fill();
+    if (it.outlineWidth > 0) {
+      const of = fadeGrad(ctx, a, b, it.outlineColor, it.tipFade);
+      if (it.openBase) { const ow = (t) => it.outlineWidth * (1 - t * 0.65); ribbon(ctx, L, ow, of); ribbon(ctx, R, ow, of); }
+      else { ctx.strokeStyle = of; ctx.lineWidth = it.outlineWidth; ctx.lineJoin = 'round'; ctx.stroke(); }
+    }
+  } else if (it.kind === 'SPIKES') {
+    for (const sp of it.spikes) {
+      ctx.beginPath(); ctx.moveTo(sp.baseL.x, sp.baseL.y);
+      ctx.quadraticCurveTo(sp.ctrlL.x, sp.ctrlL.y, sp.tip.x, sp.tip.y);
+      ctx.quadraticCurveTo(sp.ctrlR.x, sp.ctrlR.y, sp.baseR.x, sp.baseR.y);
+      ctx.closePath(); ctx.fillStyle = it.fillColor; ctx.fill();
+      ribbon(ctx, quad(sp.baseL, sp.ctrlL, sp.tip), (t) => sp.ow * Math.pow(1 - t, 0.85), it.outlineColor);
+      ribbon(ctx, quad(sp.baseR, sp.ctrlR, sp.tip), (t) => sp.ow * Math.pow(1 - t, 0.85), it.outlineColor);
+    }
+  } else if (it.kind === 'SHOCKWAVE') {
+    const legs = (bonus, hex, k) => {
+      ctx.save(); ctx.globalAlpha *= k;
+      for (const l of it.legs) { const pts = resample([l.valley, l.peak], 10); if (pts.length >= 2) ribbon(ctx, pts, (t) => (it.lineWidth + bonus) * Math.pow(1 - t, 0.88), fadeGrad(ctx, l.valley, l.peak, hex, it.tipFade)); }
+      ctx.restore();
+    };
+    if (it.halo) { const { r, g, b } = hexToRgb(it.color); legs(2.2, 0.299 * r + 0.587 * g + 0.114 * b > 128 ? '#000000' : '#ffffff', 0.42); }
+    legs(0, it.color, 1);
+  } else if (it.kind === 'TREMBLE') {
+    for (const s of it.strokes) ribbon(ctx, s.pts, (t) => s.maxWidth * Math.pow(Math.sin(Math.PI * t), 0.7), it.color);
+  }
+  ctx.restore();
+}
+
+function build(d, p) {
+  if (mode === 'MOTION') return d.pts.length > 1 ? buildMotion(d.pts) : null;
+  if (mode === 'SMEAR') return d.pts.length > 1 ? buildSmear(d.pts, d.fill) : null;
+  if (mode === 'SPIKES') return buildSpikes(d.start, p, d.fill);
+  if (mode === 'SHOCKWAVE') return buildShock(d.start, p, d.fill);
+  if (mode === 'TREMBLE') return d.pts.length > 2 ? buildTremble(d.pts) : null;
+  return null;
+}
+
+function commit() {
+  if (!items.length) return;
+  const commitEdit = E.beginEdit('image');
+  const ctx = E.ctx('image');
+  for (const it of items) render(ctx, it);
+  commitEdit('Motion & Impact FX');
+  items = [];
+  E.emit('changed'); hud(); E.refreshPanel();
+}
+function hud() {
+  if (E.tool?.id !== 'fx') return;
+  if (!items.length) { E.setHud(null); return; }
+  E.setHud([h('span.small', { style: { padding: '0 6px', alignSelf: 'center' } }, `${items.length} effect${items.length > 1 ? 's' : ''} staged`),
+    h('button.btn', { title: 'Undo last (Backspace)', on: { click: () => { items.pop(); hud(); E.requestDraw(); } } }, '↶ Undo last'),
+    h('button.btn.primary', { title: 'Commit all (Enter)', on: { click: commit } }, '✓ Commit'),
+    h('button.btn', { title: 'Discard all (Esc)', on: { click: () => { items = []; hud(); E.requestDraw(); } } }, '✕')]);
+}
+
+export const fxTool = {
+  id: 'fx', icon: '⚡', label: 'Motion & Impact FX', key: 'K', cursor: 'crosshair', allowMouse: true,
+  help: 'Draw effects by dragging; they are staged as a batch. Enter commits them all, Backspace undoes the last one, Esc discards.',
+  init(e) { E = e; },
+  activate() { hud(); },
+  deactivate() { if (items.length) commit(); E.setHud(null); },
+  onDown(p) {
+    seeds = Array.from({ length: 64 }, () => Math.random());
+    let fill = null;
+    if (mode === 'SMEAR') fill = smear.autoSample ? samplePatch(p) || smear.manualColor : smear.manualColor;
+    if (mode === 'SHOCKWAVE') fill = autoContrast(p);
+    drag = { start: p, pts: [p], fill };
+  },
+  onMove(p) {
+    if (!drag) return;
+    const last = drag.pts[drag.pts.length - 1];
+    if (Math.hypot(p.x - last.x, p.y - last.y) > 1.5) drag.pts.push(p);
+    if (mode === 'SPIKES') {
+      const dx = p.x - drag.start.x, dy = p.y - drag.start.y, l = Math.hypot(dx, dy) || 1;
+      drag.fill = spike.autoFill ? sampleInterior(drag.start, { x: dx / l, y: dy / l }) : spike.fillColor;
+    }
+    preview = build(drag, p);
+  },
+  onUp(p) {
+    if (!drag) return;
+    const it = build(drag, p);
+    drag = null; preview = null;
+    if (it) items.push(it);
+    hud();
+  },
+  onUndo() { if (items.length) { items.pop(); hud(); E.requestDraw(); return true; } return false; },
+  onKey(e) {
+    if (e.key === 'Enter' && items.length) { commit(); return true; }
+    if (e.key === 'Backspace' && items.length) { items.pop(); hud(); E.requestDraw(); return true; }
+    if (e.key === 'Escape' && items.length) { items = []; hud(); E.requestDraw(); return true; }
+    return false;
+  },
+  drawOverlay(ctx) { for (const it of items) render(ctx, it); if (preview) render(ctx, preview); },
+  panel(el) {
+    el.append(seg(MODES.map(([id, ic, short, hint]) => [id, ic + ' ' + short, hint]), mode, (v) => { mode = v; save(); E.refreshPanel(); }, '.block'),
+      h('p.small.muted', MODES.find((m) => m[0] === mode)[3]));
+    const u = (o, k) => (v) => { o[k] = v; save(); };
+    const color = (label, o, k) => h('div.row', h('span.small.muted.grow', label), h('input', { type: 'color', value: o[k], on: { input: (e) => u(o, k)(e.target.value) } }));
+    const box = h('div.col');
+    if (mode === 'MOTION') box.append(color('Ink', motion, 'color'), h('div.row', seg([['dual', 'Thin–thick–thin'], ['whip', 'Thick → thin']], motion.taper, u(motion, 'taper'))),
+      slider('Width', 1, 30, 0.5, motion.maxWidth, u(motion, 'maxWidth')), slider('Echo lines', 1, 6, 1, motion.echoes, u(motion, 'echoes')), slider('Spacing', 2, 40, 1, motion.echoSpacing, u(motion, 'echoSpacing')), slider('Opacity', 0.05, 1, 0.01, motion.opacity, u(motion, 'opacity')));
+    if (mode === 'SMEAR') box.append(switchEl('Sample colour automatically', smear.autoSample, u(smear, 'autoSample')), color('Manual colour', smear, 'manualColor'),
+      h('div.row', seg([['tail', 'Tail'], ['dual', 'Dual']], smear.taper, u(smear, 'taper'))), switchEl('Open base', smear.openBase, u(smear, 'openBase')),
+      slider('Width', 4, 120, 1, smear.maxWidth, u(smear, 'maxWidth')), slider('Outline', 0, 10, 0.5, smear.outlineWidth, u(smear, 'outlineWidth')), slider('Tip fade', 0, 1, 0.05, smear.tipFade, u(smear, 'tipFade')), slider('Opacity', 0.05, 1, 0.01, smear.opacity, u(smear, 'opacity')));
+    if (mode === 'SPIKES') box.append(switchEl('Sample fill automatically', spike.autoFill, u(spike, 'autoFill')), color('Fill', spike, 'fillColor'), color('Outline', spike, 'outlineColor'),
+      slider('Base width', 4, 80, 1, spike.baseWidth, u(spike, 'baseWidth')), slider('Outline', 0, 12, 0.5, spike.outlineWidth, u(spike, 'outlineWidth')), slider('Bend', -0.6, 0.6, 0.05, spike.bend, u(spike, 'bend')), slider('Cluster', 1, 3, 1, spike.cluster, u(spike, 'cluster')), slider('Opacity', 0.05, 1, 0.01, spike.opacity, u(spike, 'opacity')));
+    if (mode === 'SHOCKWAVE') box.append(h('div.row', seg([['zigzag', 'Zig-zag fan'], ['detached', 'Rays']], shock.subStyle, u(shock, 'subStyle'))),
+      h('div.row', seg([['auto', 'Auto'], ['white', 'White'], ['black', 'Black'], ['custom', 'Custom']], shock.colorMode, u(shock, 'colorMode'))), color('Custom', shock, 'customColor'), switchEl('Contrast halo', shock.halo, u(shock, 'halo')),
+      slider('Spread °', 20, 360, 5, shock.spreadDeg, u(shock, 'spreadDeg')), slider('Count', 2, 30, 1, shock.count, u(shock, 'count')), slider('Inner gap', 0, 120, 1, shock.innerGap, u(shock, 'innerGap')),
+      slider('Irregular', 0, 1, 0.05, shock.irregularity, u(shock, 'irregularity')), slider('Weight', 1, 20, 0.5, shock.lineWidth, u(shock, 'lineWidth')), slider('Tip fade', 0, 1, 0.05, shock.tipFade, u(shock, 'tipFade')), slider('Opacity', 0.05, 1, 0.01, shock.opacity, u(shock, 'opacity')));
+    if (mode === 'TREMBLE') box.append(h('div.row', seg([['jagged', 'Jagged shake'], ['ticks', 'Smooth ticks']], tremble.style, u(tremble, 'style'))), color('Ink', tremble, 'color'),
+      slider('Width', 1, 12, 0.5, tremble.maxWidth, u(tremble, 'maxWidth')), slider('Echoes', 1, 5, 1, tremble.echoes, u(tremble, 'echoes')), slider('Spacing', 2, 30, 1, tremble.echoSpacing, u(tremble, 'echoSpacing')),
+      slider('Amplitude', 0, 20, 0.5, tremble.shakeAmp, u(tremble, 'shakeAmp')), slider('Wavelength', 6, 60, 1, tremble.wavelength, u(tremble, 'wavelength')), slider('Ticks', 1, 8, 1, tremble.tickCount, u(tremble, 'tickCount')), slider('Opacity', 0.05, 1, 0.01, tremble.opacity, u(tremble, 'opacity')));
+    el.append(box);
+  },
+};

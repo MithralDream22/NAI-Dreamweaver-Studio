@@ -1,0 +1,311 @@
+// Centre stage (image viewer + actions) and the history column.
+
+import { h, clear, toast, popupMenu, modal, downloadBlob, blobToCanvas, canvasToBlob, confirmDialog, pickFiles, bus, clamp, isTyping } from '../util.js';
+import { state, events, setGen, setSettings } from '../state.js';
+import * as db from '../db.js';
+import * as gen from '../generate.js';
+import { modelByKey, visibleModels, estimateAnlas } from '../api/models.js';
+import { openEditor } from '../editor/editor.js';
+import { openExtend } from '../editor/extend.js';
+import { slider, seg, select } from './widgets.js';
+import { openSettings } from './settings.js';
+
+let current = null;          // history record being shown
+let records = [];            // history list (newest first, without full blobs revoked)
+const urls = new Map();      // id -> thumb object URL
+let favOnly = false;
+
+const kindLabel = (k) => ({ generate: 'Text2Image', img2img: 'Img2Img', infill: 'Inpaint', enhance: 'Enhance', import: 'Imported', edit: 'Canvas edit' }[k] || (k?.startsWith('director:') ? 'Director: ' + k.slice(9) : k || ''));
+
+export function buildStage(stageEl, historyEl) {
+  // ---------------------------------------------------------- top bar
+  const anlas = h('span.anlas', { title: 'Anlas balance · click to refresh', on: { click: () => gen.refreshSubscription() } }, '…');
+  const top = h('div.top-bar',
+    h('button.btn.small.mobile-only', { on: { click: () => document.body.classList.add('sb-open') } }, '☰ Prompt'),
+    h('button.btn.small.mobile-only', { on: { click: () => document.body.classList.toggle('hist-open') } }, '🕘 History'),
+    h('span.grow'), anlas);
+  events.on('subscription', (s) => {
+    if (!s) { anlas.textContent = state.settings.apiKey ? 'Anlas: ?' : 'No API key'; return; }
+    if (s.error) { anlas.textContent = 'API key rejected'; return; }
+    const u = s.usage;
+    let battery = '';
+    if (u && typeof u === 'object') {
+      const left = u.remaining ?? u.left ?? null, total = u.limit ?? u.total ?? null;
+      if (left != null && total) battery = ` · V5 ${Math.round((left / total) * 100)}%`;
+    }
+    anlas.textContent = `${s.anlas.toLocaleString()} Anlas${s.isOpus ? ' · Opus' : ''}${battery}`;
+  });
+
+  // ---------------------------------------------------------- viewer
+  const img = h('img', { alt: '', draggable: true });
+  const info = h('div.info.hidden');
+  const busy = h('div.busy.hidden');
+  const empty = h('div.empty',
+    h('h1', 'NAI Dreamweaver Studio'),
+    h('p', 'Write a prompt on the left and press Generate (Ctrl+Enter).'),
+    h('p.small', 'Drop a PNG here to import it with its settings, or into Vibe Transfer / Precise Reference to use it as a reference.'),
+    h('p', h('button.btn.primary', { on: { click: openSettings } }, '🔑 Set your NovelAI API key')));
+  const viewer = h('div.viewer', empty, img, info, busy);
+  let zoom = 1, panX = 0, panY = 0;
+  const applyZoom = () => { img.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`; };
+  viewer.addEventListener('wheel', (e) => {
+    if (!current) return;
+    e.preventDefault();
+    const r = img.getBoundingClientRect();
+    const f = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    const nz = clamp(zoom * f, 0.2, 12);
+    const cx = e.clientX - (r.left + r.width / 2), cy = e.clientY - (r.top + r.height / 2);
+    panX -= cx * (nz / zoom - 1); panY -= cy * (nz / zoom - 1);
+    zoom = nz; applyZoom();
+  }, { passive: false });
+  let drag = null;
+  viewer.addEventListener('pointerdown', (e) => { if (zoom !== 1 && e.button !== 2) { drag = { x: e.clientX - panX, y: e.clientY - panY }; viewer.setPointerCapture(e.pointerId); } });
+  viewer.addEventListener('pointermove', (e) => { if (drag) { panX = e.clientX - drag.x; panY = e.clientY - drag.y; applyZoom(); } });
+  viewer.addEventListener('pointerup', () => { drag = null; });
+  viewer.addEventListener('dblclick', () => { zoom = 1; panX = panY = 0; applyZoom(); });
+  img.addEventListener('dragstart', (e) => { if (current) e.dataTransfer.setData('application/x-ndws-history', current.id); if (zoom !== 1) e.preventDefault(); });
+  // import by drop
+  viewer.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  viewer.addEventListener('drop', async (e) => {
+    const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    for (const f of files) { const r = await gen.importImage(f); show(r); }
+  });
+
+  // ---------------------------------------------------------- action bar
+  const enhanceBtn = h('button.btn.primary', { title: 'Enhance (upscale)', on: { click: () => doEnhance() } }, '✨ Enhance');
+  const enhanceMore = h('button.btn', { title: 'Enhance settings', on: { click: () => openEnhanceSettings() } }, '▾');
+  const favBtn = h('button.icon-btn', { title: 'Favourite (kept when history is trimmed)', on: { click: () => toggleFav() } }, '☆');
+  const bar = h('div.stage-bar',
+    h('div.group', enhanceBtn, enhanceMore),
+    h('div.group',
+      h('button.btn', { title: 'Use this image as the Image2Image base', on: { click: () => useAsBase() } }, '🖼️ Img2Img'),
+      h('button.btn', { title: 'Open the canvas: paint, mask and inpaint together', on: { click: () => editCurrent() } }, '🎨 Canvas'),
+      h('button.btn', { title: 'Extend the canvas to a NovelAI aspect ratio', on: { click: () => extendCurrent() } }, '⤢ Extend'),
+      h('button.btn', { title: 'Director Tools', on: { click: (e) => directorMenu(e.currentTarget) } }, '🎭 ▾')),
+    h('div.group',
+      h('button.icon-btn', { title: 'Reuse these settings (prompt, characters, seed…)', on: { click: () => reuse(true) } }, '♻️'),
+      h('button.icon-btn', { title: 'Copy seed into the seed field', on: { click: () => { if (current?.meta?.seed != null) { setGen({ seed: String(current.meta.seed) }); toast('Seed ' + current.meta.seed); } } } }, '🌱'),
+      h('button.icon-btn', { title: 'More', on: { click: (e) => moreMenu(e.currentTarget) } }, '⋯')),
+    h('div.group',
+      favBtn,
+      h('button.icon-btn', { title: 'Download PNG', on: { click: () => current && downloadBlob(current.blob, gen.fileName(current)) } }, '⬇️'),
+      h('button.icon-btn', { title: 'Copy image to clipboard', on: { click: () => copyImage() } }, '⧉'),
+      h('button.icon-btn', { title: 'Delete', on: { click: () => removeCurrent() } }, '🗑️')));
+  stageEl.append(top, viewer, bar);
+
+  function show(rec) {
+    current = rec;
+    if (img.src) URL.revokeObjectURL(img.src);
+    zoom = 1; panX = panY = 0; applyZoom();
+    empty.classList.toggle('hidden', !!rec);
+    img.classList.toggle('hidden', !rec);
+    info.classList.toggle('hidden', !rec);
+    bar.classList.toggle('hidden', !rec);
+    if (!rec) return;
+    img.src = URL.createObjectURL(rec.blob);
+    const m = rec.meta || {};
+    info.textContent = [kindLabel(m.kind), `${rec.w}×${rec.h}`, m.modelKey ? modelByKey(m.modelKey).short + (m.effort === 'medium' ? ' Medium' : '') : '', m.seed != null ? 'seed ' + m.seed : ''].filter(Boolean).join(' · ');
+    favBtn.textContent = rec.fav ? '★' : '☆';
+    if (m.seed != null) window.__lastSeed = m.seed;
+    historyList.querySelectorAll('.hist-item').forEach((n) => n.classList.toggle('sel', n.dataset.id === rec.id));
+    historyList.querySelector(`[data-id="${rec.id}"]`)?.scrollIntoView({ block: 'nearest' });
+    updateEnhanceTitle();
+  }
+  show(null);
+
+  function updateEnhanceTitle() {
+    if (!current) return;
+    const plan = gen.enhancePlan(current.w, current.h);
+    const est = estimateAnlas({ width: plan.outW, height: plan.outH, steps: 23, isOpus: !!gen.lastSubscription?.isOpus, strength: state.settings.enhance.strength, upscaledEnhance: plan.max });
+    enhanceBtn.title = `Enhance with ${plan.model.short} ${state.settings.enhance.effort === 'medium' ? 'Medium' : 'High'} · strength ${state.settings.enhance.strength} · noise ${state.settings.enhance.noise} · ${plan.max ? 'Max' : state.settings.enhance.scale + '×'} → ${plan.outW}×${plan.outH} · ≈${est.total} Anlas`;
+  }
+
+  async function doEnhance() {
+    if (!current) return;
+    const rec = await gen.enhance({ blob: current.blob }, current.meta?.imported || current.meta);
+    if (rec) show(rec);
+  }
+
+  function openEnhanceSettings() {
+    const e = state.settings.enhance;
+    const body = h('div.col');
+    const draw = () => {
+      clear(body);
+      const m = modelByKey(e.modelKey);
+      body.append(
+        h('p.small.muted', 'Defaults: V5 Full, High effort, strength 0.2, noise 0, Max upscale. These apply to every Enhance, whatever model made the image.'),
+        h('div.row', h('span.label', 'Model'), select(visibleModels(state.settings.showCurated).map((x) => [x.key, x.label]), e.modelKey, (v) => { e.modelKey = v; if (!modelByKey(v).caps.maxEnhance && e.scale === 'max') e.scale = '1.5'; save(); draw(); })),
+        m.effort ? h('div.row', h('span.label', 'Effort'), seg([['high', 'High'], ['medium', 'Medium']], e.effort, (v) => { e.effort = v; save(); })) : null,
+        slider('Strength', 0.01, 0.99, 0.01, e.strength, (v) => { e.strength = v; save(); }),
+        slider('Noise', 0, 0.99, 0.01, e.noise, (v) => { e.noise = v; save(); }),
+        h('div.row', h('span.label', 'Upscale'), seg([...(m.caps.maxEnhance ? [['max', 'Max ✨']] : []), ['2', '2×'], ['1.5', '1.5×'], ['1', '1×']], String(e.scale), (v) => { e.scale = v; save(); })),
+        h('div.row', h('button.btn.small', { on: { click: () => { Object.assign(e, { modelKey: 'v5', effort: 'high', strength: 0.2, noise: 0, scale: 'max' }); save(); draw(); } } }, 'Reset to defaults')));
+    };
+    const save = () => { setSettings({ enhance: e }); updateEnhanceTitle(); };
+    draw();
+    modal('Enhance settings', body);
+  }
+
+  async function currentCanvas() { return current ? blobToCanvas(current.blob) : null; }
+  async function useAsBase() {
+    if (!current) return;
+    gen.setBase(await currentCanvas(), { sourceId: current.id, meta: current.meta });
+    document.body.classList.add('sb-open');
+    toast('Set as Image2Image base. Adjust strength in the sidebar, or paint a mask in the canvas.');
+  }
+  async function editCurrent() {
+    if (!current) return;
+    openEditor({ canvas: await currentCanvas(), sourceId: current.id, meta: current.meta });
+  }
+  async function extendCurrent() {
+    if (!current) return;
+    openExtend(await currentCanvas(), { sourceId: current.id, meta: current.meta });
+  }
+
+  function reuse(all) {
+    if (!current) return;
+    const m = current.meta?.kind === 'import' ? current.meta.imported : current.meta;
+    if (!m || m.prompt == null) { toast('No settings stored with this image.'); return; }
+    const patch = { prompt: m.prompt ?? '', uc: m.uc ?? '' };
+    if (m.quality != null) patch.quality = m.quality;
+    if (m.ucPreset) patch.ucPreset = m.ucPreset;
+    if (all) {
+      for (const k of ['steps', 'scale', 'sampler', 'noiseSchedule', 'cfgRescale', 'varietyPlus', 'modelKey', 'effort']) if (m[k] != null) patch[k] = m[k];
+      if (m.width && m.height && current.meta.kind !== 'enhance') { patch.width = m.width; patch.height = m.height; }
+      if (m.seed != null) patch.seed = String(m.seed);
+      if (m.characters) patch.characters = m.characters.map((c) => ({ ...c }));
+      if (m.interactions) patch.interactions = m.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] }));
+    }
+    setGen(patch);
+    events.emit('gen', { reload: true, characters: 'reload' });
+    toast('Settings loaded.', { kind: 'ok' });
+  }
+
+  function directorMenu(anchor) {
+    if (!current) return;
+    const run = async (type, extra) => { const r = await gen.directorTool(current.blob, type, extra); if (r) show(r); };
+    popupMenu(anchor, [
+      { label: 'Remove background', fn: () => run('bg-removal') },
+      { label: 'Line art', fn: () => run('lineart') },
+      { label: 'Sketch', fn: () => run('sketch') },
+      { label: 'Colorize…', fn: () => askPrompt('Colorize', true).then((r) => r && run('colorize', r)) },
+      { label: 'Emotion…', fn: () => askEmotion().then((r) => r && run('emotion', r)) },
+      { label: 'Declutter', fn: () => run('declutter') },
+    ]);
+  }
+  function askPrompt(title, defry) {
+    return new Promise((res) => {
+      const inp = h('input.field', { placeholder: 'Optional prompt' });
+      let d = 0;
+      const m = modal(title, [inp, defry ? slider('Defry', 0, 5, 1, 0, (v) => { d = v; }) : null], {
+        footer: [h('button.btn', { on: { click: () => { m.close(); res(null); } } }, 'Cancel'), h('button.btn.primary', { on: { click: () => { m.close(); res({ prompt: inp.value, defry: d }); } } }, 'Run')],
+      });
+    });
+  }
+  function askEmotion() {
+    const E = ['neutral', 'happy', 'sad', 'angry', 'scared', 'surprised', 'tired', 'excited', 'nervous', 'thinking', 'confused', 'shy', 'disgusted', 'smug', 'bored', 'laughing', 'irritated', 'aroused', 'embarrassed', 'worried', 'love', 'determined', 'hurt', 'playful'];
+    return new Promise((res) => {
+      let em = 'happy', lvl = 0;
+      const m = modal('Emotion', [h('div.row.wrap', E.map((x) => h('button.chip', { on: { click: (e) => { em = x; e.currentTarget.parentElement.querySelectorAll('.chip').forEach((c) => c.classList.remove('on')); e.currentTarget.classList.add('on'); } } }, x))),
+        slider('Strength', 0, 5, 1, 0, (v) => { lvl = v; }, { title: 'Defry: 0 = strongest change' })], {
+        footer: [h('button.btn', { on: { click: () => { m.close(); res(null); } } }, 'Cancel'), h('button.btn.primary', { on: { click: () => { m.close(); res({ prompt: `${em};;`, defry: lvl }); } } }, 'Run')],
+      });
+    });
+  }
+
+  function moreMenu(anchor) {
+    if (!current) return;
+    popupMenu(anchor, [
+      { label: '♻️ Reuse prompt only', fn: () => reuse(false) },
+      { label: '🧲 Add as Vibe Transfer', fn: () => events.emit('addVibeBlob', current.blob) },
+      { label: '📌 Add as Precise Reference', fn: () => events.emit('addRefBlob', current.blob) },
+      { label: '🔍 Show prompt / metadata', fn: () => showMeta() },
+    ]);
+  }
+  function showMeta() {
+    const m = current.meta || {};
+    modal('Image details', h('pre.wiki-text', JSON.stringify({ ...m, characters: m.characters?.map(({ id, ...c }) => c) }, null, 2)), { wide: false });
+  }
+  async function copyImage() {
+    if (!current) return;
+    try {
+      const png = current.blob.type === 'image/png' ? current.blob : await canvasToBlob(await blobToCanvas(current.blob));
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      toast('Copied.', { kind: 'ok' });
+    } catch { toast('Copying images is not allowed in this browser.'); }
+  }
+  async function toggleFav() {
+    if (!current) return;
+    current.fav = !current.fav;
+    await db.put('images', current);
+    favBtn.textContent = current.fav ? '★' : '☆';
+    renderHistory();
+  }
+  async function removeCurrent() {
+    if (!current) return;
+    if (current.fav && !(await confirmDialog('Delete this favourite?', 'Delete', true))) return;
+    const i = records.findIndex((r) => r.id === current.id);
+    await db.del('images', current.id);
+    records.splice(i, 1);
+    URL.revokeObjectURL(urls.get(current.id)); urls.delete(current.id);
+    renderHistory();
+    show(records[Math.min(i, records.length - 1)] || null);
+  }
+
+  // ---------------------------------------------------------- history column
+  const historyList = h('div.hist-list');
+  const favFilter = h('button.icon-btn.sm', { title: 'Favourites only', on: { click: () => { favOnly = !favOnly; favFilter.classList.toggle('on', favOnly); renderHistory(); } } }, '★');
+  historyEl.append(h('div.hist-head',
+    h('span.label.grow', 'History'),
+    favFilter,
+    h('button.icon-btn.sm', { title: 'Import images (keeps NovelAI metadata)', on: { click: async () => { for (const f of await pickFiles('image/*', true)) show(await gen.importImage(f)); } } }, '⬆')), historyList);
+
+  function thumb(rec) {
+    if (!urls.has(rec.id)) urls.set(rec.id, URL.createObjectURL(rec.thumb || rec.blob));
+    const el = h('div.hist-item' + (current?.id === rec.id ? '.sel' : ''), { dataset: { id: rec.id }, draggable: true, title: kindLabel(rec.meta?.kind) },
+      h('img', { src: urls.get(rec.id), alt: '', loading: 'lazy', style: { aspectRatio: `${rec.w}/${rec.h}` } }), rec.fav ? h('span.fav', '★') : null);
+    el.addEventListener('click', () => { show(rec); document.body.classList.remove('hist-open'); });
+    el.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-ndws-history', rec.id));
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault(); show(rec);
+      popupMenu({ x: e.clientX, y: e.clientY }, [
+        { label: '✨ Enhance', fn: doEnhance },
+        { label: '🖼️ Use as Img2Img', fn: useAsBase },
+        { label: '🎨 Open in canvas', fn: editCurrent },
+        { label: '⤢ Extend canvas', fn: extendCurrent },
+        { label: '♻️ Reuse settings', fn: () => reuse(true) },
+        { label: '⬇️ Download', fn: () => downloadBlob(rec.blob, gen.fileName(rec)) },
+        { sep: true },
+        { label: '🗑️ Delete', danger: true, fn: removeCurrent },
+      ]);
+    });
+    return el;
+  }
+  function renderHistory() {
+    clear(historyList);
+    const list = favOnly ? records.filter((r) => r.fav) : records;
+    for (const r of list) historyList.append(thumb(r));
+    if (!list.length) historyList.append(h('div.small.muted', { style: { padding: '8px', textAlign: 'center' } }, favOnly ? 'No favourites yet.' : 'Your images appear here.'));
+  }
+  db.listByCreated('images', state.settings.historyLimit || 1500).then((list) => { records = list; renderHistory(); if (list[0]) show(list[0]); });
+  bus.on('history:add', (rec) => { records.unshift(rec); renderHistory(); });
+  events.on('show', (rec) => show(rec));
+  events.on('running', (on) => busy.classList.toggle('hidden', !on));
+  events.on('settings', (p) => { if (p.enhance) updateEnhanceTitle(); });
+  events.on('subscription', updateEnhanceTitle);
+
+  // keyboard: ←/→ browse history
+  document.addEventListener('keydown', (e) => {
+    if (isTyping() || !document.getElementById('editor').hidden || document.querySelector('.modal-wrap')) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      const list = favOnly ? records.filter((r) => r.fav) : records;
+      const i = list.findIndex((r) => r.id === current?.id);
+      const n = list[clamp(i + (e.key === 'ArrowRight' ? 1 : -1), 0, list.length - 1)];
+      if (n) show(n);
+    }
+  });
+
+  return { show, get current() { return current; } };
+}
