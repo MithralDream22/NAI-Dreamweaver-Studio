@@ -12,7 +12,8 @@ const spike = Object.assign({ autoFill: true, fillColor: '#f5b89a', outlineColor
 const shock = Object.assign({ subStyle: 'zigzag', colorMode: 'auto', customColor: '#ffffff', halo: true, spreadDeg: 130, count: 9, innerGap: 20, irregularity: 0.65, lineWidth: 4, tipFade: 0.35, opacity: 1 }, C.shock);
 const tremble = Object.assign({ style: 'jagged', color: '#000000', maxWidth: 3, echoes: 2, echoSpacing: 8, shakeAmp: 4, wavelength: 18, tickCount: 3, opacity: 1 }, C.tremble);
 let mode = C.mode || 'SPIKES';
-const save = debounce(() => lsSet('ndws.fx.v1', { motion, smear, spike, shock, tremble, mode }), 200);
+let target = C.target || 'new';
+const save = debounce(() => lsSet('ndws.fx.v1', { motion, smear, spike, shock, tremble, mode, target }), 200);
 
 const MODES = [
   ['MOTION', '〰️', 'Motion', 'Drag along the path of movement. Lines are smoothed and tapered automatically.'],
@@ -39,7 +40,7 @@ function hslToRgb(hh, s, l) {
   return { r: f(p, q, hh + 1 / 3) * 255, g: f(p, q, hh) * 255, b: f(p, q, hh - 1 / 3) * 255 };
 }
 function darker(hex) { const { r, g, b } = hexToRgb(hex); const { h: hh, s, l } = rgbToHsl(r, g, b); const o = hslToRgb(hh, Math.min(1, s * 1.15), clamp(l * 0.34, 0.05, 0.28)); return rgbToHex(o.r, o.g, o.b); }
-function imgData(x, y, w, hh) { return E.doc.image.getContext('2d', { willReadFrequently: true }).getImageData(x, y, w, hh).data; }
+function imgData(x, y, w, hh) { return E.composite().getContext('2d', { willReadFrequently: true }).getImageData(x, y, w, hh).data; }
 function samplePatch(pt, radius = 6, skipDark = 58) {
   const sx = Math.max(0, Math.floor(pt.x - radius)), sy = Math.max(0, Math.floor(pt.y - radius));
   const sw = Math.min(E.doc.w - sx, radius * 2 + 1), sh = Math.min(E.doc.h - sy, radius * 2 + 1);
@@ -299,14 +300,23 @@ function build(d, p) {
   return null;
 }
 
+/** Staged effects go onto a new "FX" layer above the active one (or into the active pixel layer). */
 function commit() {
   if (!items.length) return;
-  const commitEdit = E.beginEdit('image');
-  const ctx = E.ctx('image');
-  for (const it of items) render(ctx, it);
-  commitEdit('Motion & Impact FX');
+  if (target === 'new') {
+    const L = E.newRasterLayer(E.doc.w, E.doc.h, 'FX');
+    const ctx = L.canvas.getContext('2d');
+    for (const it of items) render(ctx, it);
+    E.addLayer(L, { label: 'Motion & Impact FX' });
+  } else {
+    const L = E.rasterTarget();
+    const commitEdit = E.beginEdit(L.id);
+    const ctx = L.canvas.getContext('2d');
+    for (const it of items) render(ctx, it);
+    commitEdit('Motion & Impact FX');
+  }
   items = [];
-  E.emit('changed'); hud(); E.refreshPanel();
+  hud(); E.refreshPanel();
 }
 function hud() {
   if (E.tool?.id !== 'fx') return;
@@ -318,8 +328,8 @@ function hud() {
 }
 
 export const fxTool = {
-  id: 'fx', icon: '⚡', label: 'Motion & Impact FX', key: 'K', cursor: 'crosshair', allowMouse: true,
-  help: 'Draw effects by dragging; they are staged as a batch. Enter commits them all, Backspace undoes the last one, Esc discards.',
+  id: 'fx', icon: '⚡', label: 'Motion & Impact FX', short: 'FX', key: 'K', cursor: 'crosshair', allowMouse: true,
+  help: 'Draw effects by dragging; they are staged as a batch. Enter commits them all (onto a new FX layer by default), Backspace undoes the last one, Esc discards.',
   init(e) { E = e; },
   activate() { hud(); },
   deactivate() { if (items.length) commit(); E.setHud(null); },
@@ -345,7 +355,7 @@ export const fxTool = {
     const it = build(drag, p);
     drag = null; preview = null;
     if (it) items.push(it);
-    hud();
+    hud(); E.refreshOptions();
   },
   onUndo() { if (items.length) { items.pop(); hud(); E.requestDraw(); return true; } return false; },
   onKey(e) {
@@ -355,9 +365,20 @@ export const fxTool = {
     return false;
   },
   drawOverlay(ctx) { for (const it of items) render(ctx, it); if (preview) render(ctx, preview); },
+  options(el) {
+    el.append(h('div.opt-group', MODES.map(([id, ic, short, hint]) => h('button.opt-btn.wide' + (mode === id ? '.on' : ''), { title: hint, on: { click: () => { mode = id; save(); E.refreshPanel(); } } }, ic + ' ' + short))),
+      h('span.opt-sep'));
+    const u = (o, k) => (v) => { o[k] = v; save(); };
+    const o = { MOTION: motion, SMEAR: smear, SPIKES: spike, SHOCKWAVE: shock, TREMBLE: tremble }[mode];
+    const wKey = { MOTION: 'maxWidth', SMEAR: 'maxWidth', SPIKES: 'baseWidth', SHOCKWAVE: 'lineWidth', TREMBLE: 'maxWidth' }[mode];
+    const wMax = { MOTION: 30, SMEAR: 120, SPIKES: 80, SHOCKWAVE: 20, TREMBLE: 12 }[mode];
+    el.append(slider('Width', 1, wMax, 0.5, o[wKey], u(o, wKey)), slider('Opacity', 0.05, 1, 0.01, o.opacity, u(o, 'opacity')),
+      h('span.opt-sep'),
+      h('button.btn.small.primary', { disabled: !items.length, title: 'Commit staged effects (Enter)', on: { click: commit } }, `✓ Commit${items.length ? ' ' + items.length : ''}`));
+  },
   panel(el) {
-    el.append(seg(MODES.map(([id, ic, short, hint]) => [id, ic + ' ' + short, hint]), mode, (v) => { mode = v; save(); E.refreshPanel(); }, '.block'),
-      h('p.small.muted', MODES.find((m) => m[0] === mode)[3]));
+    el.append(h('p.small.muted', MODES.find((m) => m[0] === mode)[3]),
+      h('div.row', h('span.small.muted', 'Commit to'), seg([['new', 'New layer'], ['active', 'Active layer']], target, (v) => { target = v; save(); })));
     const u = (o, k) => (v) => { o[k] = v; save(); };
     const color = (label, o, k) => h('div.row', h('span.small.muted.grow', label), h('input', { type: 'color', value: o[k], on: { input: (e) => u(o, k)(e.target.value) } }));
     const box = h('div.col');

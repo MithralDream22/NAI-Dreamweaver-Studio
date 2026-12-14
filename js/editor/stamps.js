@@ -2,7 +2,6 @@
 
 import { h, clear, toast, uid, promptDialog, confirmDialog, popupMenu, blobToCanvas, canvasToBlob, thumbBlob, downloadBlob, pickFiles, lsGet, lsSet, makeCanvas } from '../util.js';
 import * as db from '../db.js';
-import { makeObj } from './editor.js';
 
 let E = null;
 const ui = Object.assign({ folder: '', sort: 'new', q: '', folders: [] }, lsGet('ndws.stamps.ui', {}));
@@ -22,17 +21,17 @@ export async function saveStampFromCanvas(canvas, name) {
   if (E?.tool?.id === 'stamps') E.refreshPanel();
 }
 
+/** Place a stamp as its own object layer (armed: stay in the stamp tool to place more copies). */
 async function place(rec, at) {
   const c = await blobToCanvas(rec.blob);
-  if (at) { E.startFloating(makeObj(c, at.x, at.y, { name: rec.name }), { kind: 'stamp', tool: 'select' }); return; }
-  E.emit('placeCanvas', c, rec.name);
+  E.addObjectLayer(c, { name: rec.name, sub: 'stamp', cx: at?.x, cy: at?.y, tool: at ? false : 'move', label: 'Place stamp' });
 }
 
 async function update(rec, patch) { Object.assign(rec, patch); await db.put('stamps', rec); E.refreshPanel(); }
 
 export const stampsTool = {
-  id: 'stamps', icon: '📌', label: 'Stamp Library', key: 'S', cursor: 'copy', allowMouse: true,
-  help: 'Click a stamp to place it, or arm it (it gets a pink border) and click the canvas to place copies. Save stamps from a selection or a floating object.',
+  id: 'stamps', icon: '⭐', label: 'Stamp Library', short: 'Stamps', key: 'S', cursor: 'copy', allowMouse: true, sepAfter: true,
+  help: 'Click a stamp to place it as a new layer, or arm it (pink border) and click the canvas to place copies. Save stamps from a selection (Select tool) or from a layer (Layers ⋯ menu).',
   init(e) { E = e; },
   onDown(p) { if (armed) place(armed, p); else toast('Pick a stamp in the panel first.'); },
   panel(el) {

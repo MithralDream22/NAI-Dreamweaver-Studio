@@ -1,0 +1,338 @@
+// Inpaint mask: its own tool (hard pen / eraser) and a NovelAI-style display (colour, opacity, border,
+// pattern) kept in a popover so it doesn't clutter the workspace. White in the mask = area NovelAI redraws;
+// it is sent quantised to the 8×8 latent grid ("Show 8px blocks" previews exactly that).
+
+import { h, clamp, makeCanvas, lsGet, lsSet, popover } from '../util.js';
+import { seg, slider, switchEl } from '../ui/widgets.js';
+import * as gen from '../generate.js';
+import { clampRect, captureRect } from './editor.js';
+import { hasSelection, selectionCanvas } from './select.js';
+
+let E = null;
+
+// ------------------------------------------------------------------ display
+
+export const MASK_COLORS = ['#ffffff', '#1a1a1a', '#ff4d6d', '#ff9f43', '#ffd93d', '#6bdb77', '#3ddbd9', '#4d8bff', '#a66bff', '#ff6bd6'];
+export const MASK_PATTERNS = [
+  ['solid', 'Solid'], ['diagonal', 'Diagonal lines'], ['crosshatch', 'Crosshatch'], ['dots', 'Dots'],
+  ['grid', 'Grid'], ['checker', 'Checkerboard'], ['hearts', 'Hearts'],
+];
+const KEY = 'ndws.maskView.v2';
+const view = Object.assign({ show: true, color: '#ff4d6d', opacity: 0.5, border: true, pattern: 'solid', blocks: false }, lsGet(KEY, {}));
+const saveView = () => lsSet(KEY, view);
+
+/** Draw a pattern tile (s×s) in colour col. Used for the overlay and for the pattern icons. */
+function drawTile(x, id, col, s) {
+  x.clearRect(0, 0, s, s);
+  x.fillStyle = col; x.strokeStyle = col;
+  const k = s / 16;
+  switch (id) {
+    case 'solid': x.fillRect(0, 0, s, s); break;
+    case 'diagonal':
+      x.lineWidth = 3 * k; x.beginPath();
+      for (let o = -s; o <= s; o += s / 2) { x.moveTo(o, s); x.lineTo(o + s, 0); }
+      x.stroke(); break;
+    case 'crosshatch':
+      x.lineWidth = 2.2 * k; x.beginPath();
+      for (let o = -s; o <= s; o += s / 2) { x.moveTo(o, s); x.lineTo(o + s, 0); x.moveTo(o, 0); x.lineTo(o + s, s); }
+      x.stroke(); break;
+    case 'dots':
+      x.beginPath(); x.arc(s / 4, s / 4, 2.6 * k, 0, Math.PI * 2); x.arc((3 * s) / 4, (3 * s) / 4, 2.6 * k, 0, Math.PI * 2); x.fill(); break;
+    case 'grid':
+      x.fillRect(0, 0, s, 2 * k); x.fillRect(0, 0, 2 * k, s); break;
+    case 'checker':
+      x.fillRect(0, 0, s / 2, s / 2); x.fillRect(s / 2, s / 2, s / 2, s / 2); break;
+    case 'hearts': {
+      const heart = (cx, cy, r) => {
+        x.beginPath();
+        x.moveTo(cx, cy + r * 0.9);
+        x.bezierCurveTo(cx - r * 1.4, cy - r * 0.1, cx - r * 0.7, cy - r * 1.2, cx, cy - r * 0.45);
+        x.bezierCurveTo(cx + r * 0.7, cy - r * 1.2, cx + r * 1.4, cy - r * 0.1, cx, cy + r * 0.9);
+        x.fill();
+      };
+      heart(s / 4, s / 4 + k, 3.4 * k); heart((3 * s) / 4, (3 * s) / 4 + k, 3.4 * k);
+      break;
+    }
+  }
+}
+let tileCache = null;
+function patternCanvas() {
+  const key = view.pattern + view.color;
+  if (tileCache?.key === key) return tileCache.c;
+  const c = makeCanvas(16, 16);
+  drawTile(c.getContext('2d'), view.pattern, view.color, 16);
+  tileCache = { key, c };
+  return c;
+}
+
+let cache = null;   // { tint, border, bw }
+let work = null;
+function workCanvas(i) {
+  work ||= [];
+  if (!work[i] || work[i].width !== E.doc.w || work[i].height !== E.doc.h) work[i] = makeCanvas(E.doc.w, E.doc.h);
+  return work[i];
+}
+function render(src) {
+  const W = E.doc.w, H = E.doc.h;
+  let m = src;
+  if (view.blocks) m = gen.encodeMaskAlpha(src, W, H);
+  const tint = workCanvas(0), tx = tint.getContext('2d');
+  tx.globalCompositeOperation = 'copy';
+  tx.fillStyle = tx.createPattern(patternCanvas(), 'repeat');
+  tx.fillRect(0, 0, W, H);
+  tx.globalCompositeOperation = 'destination-in';
+  tx.drawImage(m, 0, 0);
+  tx.globalCompositeOperation = 'source-over';
+  let border = null;
+  const bw = clamp(Math.round(1.6 / E.view.zoom), 1, 8);
+  if (view.border) {
+    border = workCanvas(1);
+    const bx = border.getContext('2d');
+    bx.globalCompositeOperation = 'copy';
+    bx.drawImage(m, 0, 0);
+    bx.globalCompositeOperation = 'source-over';
+    for (let a = 0; a < 8; a++) bx.drawImage(m, Math.round(Math.cos((a * Math.PI) / 4) * bw), Math.round(Math.sin((a * Math.PI) / 4) * bw));
+    bx.globalCompositeOperation = 'source-in'; bx.fillStyle = view.color; bx.fillRect(0, 0, W, H);
+    bx.globalCompositeOperation = 'destination-out'; bx.drawImage(m, 0, 0);
+    bx.globalCompositeOperation = 'source-over';
+  }
+  return { tint, border, bw };
+}
+
+export const maskDisplay = {
+  view,
+  visible: () => view.show || E?.tool?.id === 'mask',
+  toggle() { view.show = !view.show; saveView(); E.requestDraw(); },
+  invalidate() { cache = null; },
+  draw(ctx, override) {
+    if (!E?.doc) return;
+    const bw = clamp(Math.round(1.6 / E.view.zoom), 1, 8);
+    const c = override ? render(override) : (cache && (!view.border || cache.bw === bw) ? cache : (cache = render(E.doc.mask)));
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = view.opacity;
+    ctx.drawImage(c.tint, 0, 0);
+    if (c.border) { ctx.globalAlpha = Math.min(1, view.opacity + 0.45); ctx.drawImage(c.border, 0, 0); }
+    ctx.restore();
+    if (override) cache = null;
+  },
+};
+
+/** NAI-style mask display settings (lives in a popover). */
+function displaySettings() {
+  const el = h('div.mask-pop.col');
+  const redraw = () => { cache = null; tileCache = null; saveView(); E.requestDraw(); fill(); };
+  const fill = () => {
+    el.replaceChildren(
+      h('div.label', 'Mask colour'),
+      h('div.mask-colors', MASK_COLORS.map((c) => h('button.mask-sw' + (c === view.color ? '.on' : ''), { title: c, style: { background: c }, on: { click: () => { view.color = c; redraw(); } } }))),
+      h('div.row', h('span.label.grow', 'Mask opacity'), h('b.small', Math.round(view.opacity * 100) + '%')),
+      (() => { const r = h('input', { type: 'range', min: 10, max: 100, step: 5, value: Math.round(view.opacity * 100) }); r.addEventListener('input', () => { view.opacity = +r.value / 100; saveView(); E.requestDraw(); el.querySelector('.row b').textContent = r.value + '%'; }); return r; })(),
+      switchEl('Border', view.border, (v) => { view.border = v; redraw(); }, 'Outline the masked area so it stays visible on busy images'),
+      h('div.label', 'Mask pattern'),
+      h('div.mask-patterns', MASK_PATTERNS.map(([id, name]) => {
+        const c = h('canvas', { width: 28, height: 28 });
+        drawTile(c.getContext('2d'), id, getComputedStyle(document.body).getPropertyValue('--text') || '#fff', 28);
+        return h('button.mask-pat' + (id === view.pattern ? '.on' : ''), { title: name, on: { click: () => { view.pattern = id; redraw(); } } }, c);
+      })),
+      switchEl('Show 8px blocks', view.blocks, (v) => { view.blocks = v; redraw(); }, 'Preview the mask exactly as NovelAI receives it (snapped to the 8×8 pixel grid)'),
+      switchEl('Show mask with other tools (H)', view.show, (v) => { view.show = v; redraw(); }));
+  };
+  fill();
+  return el;
+}
+export function maskDisplayButton(label = '🎨 Display ▾') {
+  const b = h('button.btn.small', { title: 'Mask colour, opacity, border and pattern' }, label);
+  b.addEventListener('click', () => { if (b.classList.contains('open')) document.querySelector('.popover')?._close?.(); else popover(b, displaySettings()); });
+  return b;
+}
+
+// ------------------------------------------------------------------ operations
+
+export function maskOp(op) {
+  const commit = E.beginEdit('mask');
+  const ctx = E.doc.mask.getContext('2d');
+  const W = E.doc.w, H = E.doc.h;
+  ctx.save();
+  if (op === 'clear') ctx.clearRect(0, 0, W, H);
+  else if (op === 'all') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); }
+  else if (op === 'invert') {
+    const inv = makeCanvas(W, H), ix = inv.getContext('2d');
+    ix.fillStyle = '#fff'; ix.fillRect(0, 0, W, H);
+    ix.globalCompositeOperation = 'destination-out'; ix.drawImage(E.doc.mask, 0, 0);
+    ctx.globalCompositeOperation = 'copy'; ctx.drawImage(inv, 0, 0);
+  } else if (op === 'fromSelection' || op === 'subtractSelection') {
+    const sel = selectionCanvas();
+    if (sel) {
+      const t = makeCanvas(W, H), tx = t.getContext('2d');
+      tx.drawImage(sel, 0, 0);
+      tx.globalCompositeOperation = 'source-in'; tx.fillStyle = '#fff'; tx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = op === 'fromSelection' ? 'source-over' : 'destination-out';
+      ctx.drawImage(t, 0, 0);
+    }
+  } else if (op === 'fromLayer') {
+    // everything visible on the active layer becomes mask (handy for "redraw exactly this object")
+    const L = E.active();
+    if (L) {
+      const t = makeCanvas(W, H), tx = t.getContext('2d');
+      E.drawLayer(tx, L);
+      tx.globalCompositeOperation = 'source-in'; tx.fillStyle = '#fff'; tx.fillRect(0, 0, W, H);
+      ctx.drawImage(t, 0, 0);
+    }
+  } else if (op === 'grow' || op === 'shrink') {
+    const src = captureRect(E.doc.mask, 0, 0, W, H);
+    const r = 8;
+    if (op === 'grow') { for (let a = 0; a < 16; a++) ctx.drawImage(src, Math.cos((a * Math.PI) / 8) * r, Math.sin((a * Math.PI) / 8) * r); }
+    else {
+      const inv = makeCanvas(W, H), ix = inv.getContext('2d');
+      ix.fillStyle = '#fff'; ix.fillRect(0, 0, W, H);
+      ix.globalCompositeOperation = 'destination-out'; ix.drawImage(src, 0, 0);
+      ctx.globalCompositeOperation = 'destination-out';
+      for (let a = 0; a < 16; a++) ctx.drawImage(inv, Math.cos((a * Math.PI) / 8) * r, Math.sin((a * Math.PI) / 8) * r);
+    }
+  }
+  ctx.restore();
+  commit({ clear: 'Clear mask', all: 'Mask everything', invert: 'Invert mask', fromSelection: 'Selection → mask', subtractSelection: 'Selection − mask', fromLayer: 'Layer → mask', grow: 'Grow mask', shrink: 'Shrink mask' }[op] || 'Mask');
+  E.refreshPanel();
+}
+
+// ------------------------------------------------------------------ tool
+
+const TKEY = 'ndws.maskTool.v1';
+const ts = Object.assign({ mode: 'pen', size: 48 }, lsGet(TKEY, {}));
+const saveTs = () => lsSet(TKEY, ts);
+let stroke = null, hover = null, strokeCv = null, previewCv = null;
+
+function strokeCanvas() {
+  if (!strokeCv || strokeCv.width !== E.doc.w || strokeCv.height !== E.doc.h) strokeCv = makeCanvas(E.doc.w, E.doc.h);
+  return strokeCv;
+}
+function seg2(x, a, b, w) {
+  x.lineWidth = w; x.lineCap = 'round'; x.lineJoin = 'round';
+  x.beginPath(); x.moveTo(a.x, a.y); x.lineTo(b.x + 0.01, b.y); x.stroke();
+}
+function grow(b, p, r) {
+  b.x0 = Math.min(b.x0, p.x - r); b.y0 = Math.min(b.y0, p.y - r); b.x1 = Math.max(b.x1, p.x + r); b.y1 = Math.max(b.y1, p.y + r);
+}
+function setMode(m) { ts.mode = m; saveTs(); E.refreshPanel(); E.requestDraw(); }
+function stepSize(dir) {
+  const f = ts.size < 10 ? 1 : ts.size < 40 ? 2 : 5;
+  ts.size = clamp(ts.size + dir * f, 1, 400); saveTs(); E.refreshOptions(); E.requestDraw();
+}
+
+export const maskTool = {
+  id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: 'none', sepAfter: true,
+  help: 'Paint the area NovelAI should redraw. X switches pen ⇄ eraser (E eraser, P pen), [ ] size, Shift+click for straight lines, the pen\'s eraser end erases. H shows the mask with other tools; Q goes back to the previous tool.',
+  init(e) { E = e; E.on('mask', () => { if (E.tool?.id === 'mask' && !stroke) E.refreshPanel(); }); },
+  onDown(pos, ev) {
+    const byPen = ev.pointerType === 'pen' && (ev.button === 5 || (ev.buttons & 32) !== 0);
+    const erase = ts.mode === 'eraser' || byPen;
+    const c = strokeCanvas(), x = c.getContext('2d');
+    x.clearRect(0, 0, c.width, c.height);
+    x.strokeStyle = '#fff'; x.fillStyle = '#fff';
+    const r = ts.size / 2;
+    const b = { x0: pos.x - r, y0: pos.y - r, x1: pos.x + r, y1: pos.y + r };
+    const from = E.keys.shift && stroke === null && maskTool._last ? maskTool._last : pos;
+    if (from !== pos) grow(b, from, r);
+    seg2(x, from, pos, ts.size);
+    stroke = { erase, last: pos, b };
+    maskTool._last = pos;
+  },
+  onMove(pos) {
+    hover = pos;
+    if (!stroke) return;
+    const x = strokeCanvas().getContext('2d');
+    seg2(x, stroke.last, pos, ts.size);
+    grow(stroke.b, pos, ts.size / 2);
+    stroke.last = pos;
+    maskTool._last = pos;
+  },
+  onHover(pos) { hover = pos; },
+  onLeave() { hover = null; },
+  onUp() {
+    const s = stroke;
+    stroke = null;
+    if (!s) return;
+    const r = clampRect(s.b.x0 - 2, s.b.y0 - 2, s.b.x1 - s.b.x0 + 4, s.b.y1 - s.b.y0 + 4);
+    if (!r) return;
+    const commit = E.beginEdit('mask', r);
+    const ctx = E.doc.mask.getContext('2d');
+    ctx.save();
+    ctx.globalCompositeOperation = s.erase ? 'destination-out' : 'source-over';
+    ctx.drawImage(strokeCv, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+    ctx.restore();
+    strokeCv.getContext('2d').clearRect(0, 0, strokeCv.width, strokeCv.height);
+    commit(s.erase ? 'Erase mask' : 'Mask stroke');
+  },
+  onCancel() { stroke = null; strokeCv?.getContext('2d').clearRect(0, 0, strokeCv.width, strokeCv.height); },
+  previewMask() {
+    if (!stroke) return null;
+    if (!previewCv || previewCv.width !== E.doc.w || previewCv.height !== E.doc.h) previewCv = makeCanvas(E.doc.w, E.doc.h);
+    const x = previewCv.getContext('2d');
+    x.globalCompositeOperation = 'copy'; x.drawImage(E.doc.mask, 0, 0);
+    x.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over';
+    x.drawImage(strokeCv, 0, 0);
+    x.globalCompositeOperation = 'source-over';
+    return previewCv;
+  },
+  drawScreen(ctx) {
+    if (!hover) return;
+    const s = E.toScreen(hover.x, hover.y), r = E.viewRect();
+    const cx = s.x - r.left, cy = s.y - r.top, rad = Math.max(1.5, (ts.size * E.view.zoom) / 2);
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.strokeStyle = view.color; ctx.lineWidth = 1.5;
+    if (ts.mode === 'eraser') ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.restore();
+  },
+  statusText() { return ts.mode === 'eraser' ? 'mask eraser (X)' : 'mask pen (X)'; },
+  onKey(e) {
+    const k = e.key.toLowerCase();
+    if (k === 'x') { setMode(ts.mode === 'pen' ? 'eraser' : 'pen'); return true; }
+    if (k === 'e') { setMode('eraser'); return true; }
+    if (k === 'p') { setMode('pen'); return true; }
+    if (k === '[' || k === ']') { stepSize(k === ']' ? 1 : -1); return true; }
+    if (k === 'i' && e.shiftKey) { maskOp('invert'); return true; }
+    if (k === 'delete' || k === 'backspace') { maskOp('clear'); return true; }
+    return false;
+  },
+  options(el) {
+    const max = 400;
+    const toS = (s) => Math.round(Math.sqrt(Math.max(0, (s - 1) / (max - 1))) * 1000);
+    const fromS = (v) => Math.max(1, Math.round(1 + (max - 1) * (v / 1000) ** 2));
+    const num = h('input.field.num', { type: 'number', min: 1, max, value: ts.size });
+    const rng = h('input', { type: 'range', min: 0, max: 1000, value: toS(ts.size) });
+    rng.addEventListener('input', () => { ts.size = fromS(+rng.value); num.value = ts.size; saveTs(); E.requestDraw(); });
+    num.addEventListener('change', () => { ts.size = clamp(+num.value || 1, 1, max); rng.value = toS(ts.size); saveTs(); });
+    el.append(
+      seg([['pen', '✏️ Pen'], ['eraser', '🧽 Eraser']], ts.mode, setMode),
+      h('kbd', { title: 'Switch pen / eraser' }, 'X'),
+      h('div.slider.compact', { title: 'Size ([ and ])' }, h('span.lbl', 'Size'), rng, num),
+      h('span.opt-sep'),
+      maskDisplayButton(),
+      h('span.opt-sep'),
+      h('button.btn.small', { title: 'Invert mask (Shift+I)', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
+      h('button.btn.small', { title: 'Mask everything', on: { click: () => maskOp('all') } }, '■ All'),
+      h('button.btn.small.danger', { title: 'Clear mask (Delete)', on: { click: () => maskOp('clear') } }, '✕ Clear'));
+  },
+  panel(el) {
+    const has = gen.maskHasContent(E.doc.mask);
+    el.append(
+      h('p.small.muted', 'Hard pen, always 100% — the mask is snapped to NovelAI\'s 8×8 grid anyway. Masked area = what gets redrawn when you generate.'),
+      h('div.row', h('span.label.grow', 'Mask'), h('span.chip' + (has ? '.on' : ''), has ? 'active · Generate inpaints' : 'empty · Generate does Img2Img')),
+      h('div.label', 'Edit'),
+      h('div.btn-grid',
+        h('button.btn.small', { on: { click: () => maskOp('grow') } }, '⊕ Grow 8px'),
+        h('button.btn.small', { on: { click: () => maskOp('shrink') } }, '⊖ Shrink 8px'),
+        h('button.btn.small', { title: 'Invert mask (Shift+I)', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
+        h('button.btn.small', { on: { click: () => maskOp('all') } }, '■ Mask all'),
+        h('button.btn.small', { disabled: !hasSelection(), title: 'Add the current selection to the mask', on: { click: () => maskOp('fromSelection') } }, '⬚ + Selection'),
+        h('button.btn.small', { disabled: !hasSelection(), title: 'Remove the current selection from the mask', on: { click: () => maskOp('subtractSelection') } }, '⬚ − Selection'),
+        h('button.btn.small', { title: 'Mask everything that is painted on the active layer', on: { click: () => maskOp('fromLayer') } }, '🗂 From layer'),
+        h('button.btn.small.danger', { on: { click: () => maskOp('clear') } }, '✕ Clear')),
+      h('div.row', h('span.label.grow', 'Display'), maskDisplayButton('🎨 Colour, pattern, border ▾')),
+      h('p.small.muted', 'H shows / hides the mask while other tools are active.'));
+  },
+};

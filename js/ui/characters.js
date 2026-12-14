@@ -8,7 +8,9 @@ import { seg } from './widgets.js';
 
 const charLabel = (c, i) => c.name?.trim() || `Character ${i + 1}`;
 
-export function charactersPanel(sectionEl) {
+/** opts.positions === false: no position controls (the canvas editor has its own all-in-one position view). */
+export function charactersPanel(sectionEl, opts = {}) {
+  const showPos = opts.positions !== false;
   const root = h('div.col');
   const list = h('div.col');
   const ixWrap = h('div.col');
@@ -16,7 +18,7 @@ export function charactersPanel(sectionEl) {
     (v) => { setGen({ useCoords: v === 'manual' }); render(); }, '.block');
   const addBtn = h('button.btn.small', { on: { click: (e) => addMenu(e.currentTarget) } }, '＋ Character');
   const ixBtn = h('button.btn.small', { on: { click: () => editInteraction(null) } }, '⇄ Interaction');
-  root.append(h('div.row', addBtn, ixBtn, h('span.grow'), h('span.small.muted', { title: 'Characters are sent in this order' }, 'drag ⠿ to reorder')), posMode, list, ixWrap);
+  root.append(h('div.row', addBtn, ixBtn, h('span.grow'), opts.extra || h('span.small.muted', { title: 'Characters are sent in this order' }, 'drag ⠿ to reorder')), posMode, list, ixWrap);
 
   function addMenu(anchor) {
     const add = (prompt) => {
@@ -39,7 +41,7 @@ export function charactersPanel(sectionEl) {
     const g = state.gen;
     const model = modelByKey(g.modelKey);
     const free = model.caps.freeformPosition;
-    posMode.classList.toggle('hidden', !g.characters.length);
+    posMode.classList.toggle('hidden', !g.characters.length || !showPos);
     posMode.set(g.useCoords ? 'manual' : 'ai');
     clear(list);
     g.characters.forEach((c, i) => list.append(card(c, i, free)));
@@ -66,7 +68,7 @@ export function charactersPanel(sectionEl) {
         h('button.icon-btn.sm', { title: 'Interaction with another character', on: { click: () => editInteraction(null, c.id) } }, '⇄'),
         h('button.icon-btn.sm', { title: 'Undesired content for this character', on: { click: () => ucWrap.classList.toggle('hidden') } }, '⊘'),
         h('button.icon-btn.sm', { title: 'More', on: { click: (e) => cardMenu(e.currentTarget, c, i) } }, '⋯')),
-      h('div.char-body', pe.el, ucWrap, g.useCoords ? positionPicker(c, i, free) : null));
+      h('div.char-body', pe.el, ucWrap, g.useCoords && showPos ? positionPicker(c, i, free) : null));
     // drag reorder
     handle.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-ndws-char', c.id); e.dataTransfer.effectAllowed = 'move'; });
     el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-ndws-char')) { e.preventDefault(); el.classList.add('drag-over'); } });

@@ -152,6 +152,28 @@ export function popupMenu(anchor, items) {
   return menu;
 }
 
+/** Anchored popover panel (closes on outside click / Escape). Returns {el, close}. */
+export function popover(anchor, content, { cls = '', onClose } = {}) {
+  document.querySelectorAll('.popover').forEach((m) => m._close?.());
+  const el = h('div.popover' + cls, content);
+  document.body.append(el);
+  const place = () => {
+    const r = anchor.getBoundingClientRect(), mr = el.getBoundingClientRect();
+    let y = r.bottom + 6;
+    if (y + mr.height > innerHeight - 4) y = Math.max(4, r.top - mr.height - 6);
+    el.style.left = clamp(r.left, 4, innerWidth - mr.width - 4) + 'px';
+    el.style.top = y + 'px';
+  };
+  place();
+  const off = (e) => { if (!el.contains(e.target) && !anchor.contains(e.target) && !e.target.closest?.('.popup-menu')) close(); };
+  const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  function close() { el.remove(); document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', esc, true); anchor.classList.remove('open'); onClose?.(); }
+  el._close = close;
+  anchor.classList.add('open');
+  setTimeout(() => { document.addEventListener('pointerdown', off, true); document.addEventListener('keydown', esc, true); }, 0);
+  return { el, close, place };
+}
+
 // ------------------------------------------------------------------ files & images
 
 /** Save a file. In the desktop app this writes natively (auto: straight into the images folder). */

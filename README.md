@@ -1,6 +1,6 @@
 # NAI Dreamweaver Studio
 
-A free, open-source studio for **NovelAI image generation** that runs in your browser. It talks to the NovelAI API directly with your own API key and brings everything from the [NovelAI Creative Studio](https://github.com/MithralDream22/NovelAiCreativeStudio) userscripts into one interface: painting and inpaint masking in the same canvas, selections and a magic wand, layers, text, motion effects, Recomposite, a Danbooru + e621 tag library, characters with interactions, and one-click Enhance.
+A free, open-source studio for **NovelAI image generation** that runs in your browser. It talks to the NovelAI API directly with your own API key and brings everything from the [NovelAI Creative Studio](https://github.com/MithralDream22/NovelAiCreativeStudio) userscripts into one interface: a layered canvas with painting, inpaint masking, selections and a magic wand, editable text and shapes, perspective transforms, motion effects, Recomposite, a Danbooru + e621 tag library, characters with interactions, and one-click Enhance.
 
 > **Not affiliated with NovelAI / Anlatan.** You need a NovelAI subscription and a persistent API token. Generations cost what they cost on the NovelAI website (Opus "free" sizes stay free).
 
@@ -135,28 +135,33 @@ Cards show the tags coloured by group, can be pinned ★, filtered by category, 
 
 One click on **✨ Enhance** upscales the current image with **V5 Full, High effort, strength 0.2, noise 0, Max** — whatever model made the image. The settings are tucked behind the **▾** next to the button (model, effort, strength, noise, Max / 2× / 1.5× / 1×). The button's tooltip shows the output size and the Anlas estimate (Max always costs Anlas, even on Opus).
 
-### Canvas: paint, mask and inpaint together
+### Canvas: layers, painting and inpainting
 
-Open any image with **🎨 Canvas**. The canvas is a full painting workspace, and the **inpaint mask is always available**:
+Open any image with **🎨 Canvas**. The workspace keeps NovelAI's layout:
 
-- **Q** switches the brush between painting the **image** and painting the **mask**, keeping the brush, size and settings. Or switch on **"Also add strokes to the mask"** to paint and mark the area for regeneration in a single stroke.
-- The mask panel (Show/Hide with **H**, Invert, All, Clear, overlay colour and opacity) is under every tool. Selections can be sent to the mask (**🎭 → Mask**) and the mask turned into a selection.
-- The bottom bar generates straight from the canvas: **Img2Img** when there is no mask, **Inpaint** when there is (strength, noise / colour correct). The result replaces the canvas, and the previous version becomes the **Recomposite** snapshot so you can paint back parts you preferred.
-- **👥 Positions** shows every enabled character as a numbered marker on the image. Drag the markers to place the characters: freely on V5, snapped to the 5×5 grid on V4 / V4.5. Switch between AI's choice and manual from the same box. The sidebar's per-character position boxes stay in sync.
-- **🖼️ Use as base** sends the canvas (and mask) to the sidebar's Image2Image card; **💾 Save** stores it in history.
+- **Left: a compact prompt panel** — prompt / undesired content, Quality and 🐾 Furry, characters (with 📍 to place them on the canvas), Img2Img / Inpaint strength and the **Generate** button. There are no resolution controls: the canvas size is the image size (use **⤡ Extend** to change it). **✎** hides the panel.
+- **Top: the tool ribbon**, and under it an **options bar** with the settings of the active tool (brush presets and size, mask pen / eraser, text font, shape style, FX type…). Details sit in the **tool panel** on the right, above the **Layers** panel.
+- **Generate** sends the flattened visible layers: **Img2Img** without a mask, **Inpaint** with one. The result is added as a **new layer on top**, so you can hide it to compare, lower its opacity, or erase parts of it; the previous version also becomes the **Recomposite** snapshot.
+- **👥 Positions** dims the image and shows every enabled character as a numbered pin. Drag the pins: freely on V5, snapped to the 5×5 grid on V4 / V4.5. The prompt panel has no per-character position boxes because this view does it all at once.
+- **🖼️ Use as base** sends the flattened canvas (and mask) to the sidebar's Image2Image card; **💾 Save** stores it in history.
+
+**Layers.** Pixel layers hold painting, fills, FX and generation results. **Object layers** (pasted or dropped images, cut / copied selections, stamps, text, shapes) stay transformable — move, scale, rotate, flip and **📐 Perspective** with four corner pins and edge handles (true perspective, not a skew) — until you rasterise them. Each layer has visibility, opacity, 15 blend modes and (pixel layers) **🔒 alpha lock**; drag rows to reorder, double-click to rename. The ⋯ menu has Free transform (Ctrl+T turns pixels into a transformable object), Rasterise, Clear, Layer → inpaint mask, Save as stamp, Merge visible and Flatten. Everything is undoable.
+
+**Inpaint mask.** The mask is its own tool (**🎭 Mask**, Q): a hard pen and eraser at 100% (the mask is snapped to NovelAI's 8×8 grid anyway), **X** switches pen ⇄ eraser, `[ ]` size. **🎨 Display ▾** opens NovelAI-style settings: 10 mask colours, opacity, border, pattern (solid, diagonal, crosshatch, dots, grid, checker, hearts) and a preview of the exact 8px blocks NovelAI receives. **H** keeps the mask visible while other tools are active. Grow / shrink, invert, mask all, from selection, from layer.
 
 Tools (ported from the Creative Studio userscripts):
 
 | Tool | Key | What it does |
 |---|---|---|
-| 🖌️ **Brush** (Brushworks) | B, 1–7 | Taper pen, hard ink, soft airbrush, smudge, eraser (to transparent or background colour), flood fill (tolerance, edge grow, connected/all), eyedropper (or hold Alt). Pen pressure → size / opacity, stabilizer, hardness, blend modes, pen eraser end, Shift+click straight lines, `[ ]` size, X swap colours, D reset, HSV picker, recent colours, palette. |
-| ⬚ **Select & Move** (Core) | V / M / W | Rectangle, polygon, **outline-aware magic wand** (tolerance, gap close, grow, feather; Shift adds / Alt removes enclosed areas; drag sideways to tune), paint / erase selection. Cut, copy, Cut→Layer, Copy→Layer, fill, delete, invert, Ctrl+C / X / V (paste images from the clipboard), drop image files onto the canvas. Floating objects: move, scale, rotate (Shift snaps 15°), flip, ratio lock, opacity, 📌 Stamp copy, → Layer, Enter / Esc. |
-| ▤ **Layers** | L | An editable object layer: select, transform, reorder, duplicate, hide, rename, commit one or all into the image (undoable). Brush strokes go under the objects. |
-| 🔤 **Text** | T | Multi-line text, Caveat / Merriweather / Barlow and more, bold, italic, alignment, fill, outline, opacity, **perspective warp** with four corner pins. |
-| ⬛ **Shapes** | U | Rectangle (rounded), ellipse, line, arrow; fill / outline; Shift constrains; settings apply live. |
-| ⚡ **Motion & Impact FX** | K | Motion lines, smears (auto-sampled colour + darker outline), impact spikes, shockwaves (zig-zag fan or rays, auto contrast + halo), tremble marks. Staged as a batch: Enter commits, Backspace undoes the last. |
-| ♻️ **Recomposite** | R | Snapshot (automatic after each generation, or manual / loaded), paint what to restore with size, softness and strength, Result / Tint / Peek views, Apply. |
-| 📌 **Stamp Library** | S | Saved snippets in folders, favourites, search, sort, drag onto folder chips, arm a stamp and click to place copies, JSON export / import. |
+| 🖌️ **Brush** (Brushworks) | B, 1–7 | Paints on the active layer. Taper pen, hard ink, soft airbrush, smudge, eraser (to transparent or background colour), flood fill (tolerance, edge grow, connected/all, sample all layers), eyedropper (or hold Alt). Pen pressure → size / opacity, stabilizer, hardness, blend modes, pen eraser end, Shift+click straight lines, `[ ]` size, E eraser, G fill, I eyedropper, X swap colours, D reset. **🎭 Also mask** adds each stroke to the inpaint mask. The colour swatch at the end of the ribbon opens the HSV picker, recent colours and palette. |
+| 🎭 **Mask** | Q | See above. |
+| ⬚ **Select** (Core) | M / W | Rectangle, polygon, **outline-aware magic wand** (tolerance, gap close, grow, feather; Shift adds / Alt removes enclosed areas; drag sideways to tune), paint / erase selection, from layer, from mask. **Cut to layer** (Enter / Ctrl+X) and **Copy to layer** (Ctrl+J) make a transformable object right where the pixels were; fill, delete, + / − mask, save as stamp, Ctrl+C to the clipboard, Ctrl+V or drop files to paste as a new layer. |
+| ✥ **Move & Transform** | V | Auto-selects the layer you click. Drags pixel layers; object layers get handles (corners keep the ratio, Shift frees it; pink dot rotates, Shift snaps 15°), **P** for perspective, numeric X / Y / W / H / angle, center, fill canvas, rasterise (Enter). Arrows nudge. |
+| 🔤 **Text** | T | Editable **text layers**: multi-line, Caveat / Merriweather / Barlow and more, bold, italic, alignment, fill, outline, line height, letter spacing, drop shadow, opacity, and the same transform and perspective as other objects. Click a text layer to edit it again. |
+| ◆ **Shapes** | U | Editable shape layers: rectangle (rounded), ellipse, line, arrow; fill / outline / dashed; Shift constrains. Click a shape to restyle it. |
+| ⭐ **Stamps** | S | Saved snippets in folders, favourites, search, sort, drag onto folder chips, place as an object layer or arm one and click to place copies, JSON export / import. |
+| ⚡ **Motion & Impact FX** | K | Motion lines, smears (auto-sampled colour + darker outline), impact spikes, shockwaves (zig-zag fan or rays, auto contrast + halo), tremble marks. Staged as a batch; ✓ Commit (Enter) puts them on a new FX layer (or the active layer). |
+| ♻️ **Recomposite** | R | Snapshot (automatic after each generation, or manual / loaded), paint what to restore with size, softness and strength, Result / Tint / Peek views; Apply puts the restored parts on a new layer. |
 | #️⃣ 📏 📐 **Guides** | — | Rule of thirds, ruler (distance + angle, Shift snaps), perspective guides: one-point, two-point, dual mirrored, tri-axis, with draggable vanishing points. |
 
 Navigation: wheel zooms (or Ctrl+wheel if you turn that off), middle mouse or Space+drag pans, two fingers pan and pinch on touch screens, Shift+F fits. Middle-click never pastes. **Pen only** (Settings) makes the mouse and fingers pan while only the pen paints. Undo / redo: Ctrl+Z / Ctrl+Y (40 steps).
@@ -179,7 +184,7 @@ Grow an image to one of NovelAI's aspect ratios — by default the free **832×1
 |---|---|
 | Anywhere | **Ctrl+Enter** generate · ← / → browse history |
 | Prompt | **Ctrl+B** weight selection · hover + **wheel** change strength · **Ctrl+↑/↓** · **Ctrl+Shift+B** unweight · **Ctrl+Space** autocomplete · Tab / Enter accept |
-| Canvas | **Q** image ⇄ mask · **H** show / hide mask · B V M W L T U K R S tools · Enter commit · Esc discard / back to brush · Ctrl+Z / Ctrl+Y · Ctrl+Enter generate · Space+drag pan · Shift+F fit |
+| Canvas | **B** brush · **Q** mask tool (again: back) · **X** mask pen ⇄ eraser · **H** show / hide mask · **M W V T U S K R** select, wand, move, text, shapes, stamps, FX, recomposite · **P** perspective · **Ctrl+T** free transform · **Ctrl+J** duplicate / copy to layer · **Ctrl+E** merge down · **Ctrl+Shift+N** new layer · Ctrl+Z / Ctrl+Y · Ctrl+Enter generate · Space+drag pan · Shift+F fit |
 
 ## Where your data is stored
 
@@ -218,7 +223,8 @@ js/chunkEngine.js     styles and wildcards applied at generation time
 js/api/               NovelAI client, model table, request builder
 js/ui/                sidebar, prompt editor, characters & interactions, references, stage & history,
                       settings, chunks, tag library, widgets
-js/editor/            canvas editor (shell, brush, select, transform, layers, text & shapes, FX,
+js/editor/            canvas editor (shell + layer model, prompt panel, brush, mask, select,
+                      layers + move/transform, perspective transform, text & shapes, FX,
                       recomposite, guides, stamps, extend)
 js/tags/tags.js       tag search, wiki fetching, tag-group parsing
 tools/build_tag_data.py, tools/build_tag_buckets.py

@@ -34,6 +34,23 @@ export function maskHasContent(mask) {
   return false;
 }
 
+/** The mask as NovelAI will see it (8×8 blocks), white on transparent — for previews. */
+export function encodeMaskAlpha(mask, w, h) {
+  const gw = Math.ceil(w / 8), gh = Math.ceil(h / 8);
+  const small = makeCanvas(gw, gh);
+  const sx = small.getContext('2d', { willReadFrequently: true });
+  sx.imageSmoothingQuality = 'high';
+  sx.drawImage(mask, 0, 0, gw, gh);
+  const img = sx.getImageData(0, 0, gw, gh);
+  for (let i = 0; i < img.data.length; i += 4) { const on = img.data[i + 3] > 8; img.data[i] = img.data[i + 1] = img.data[i + 2] = 255; img.data[i + 3] = on ? 255 : 0; }
+  sx.putImageData(img, 0, 0);
+  const out = makeCanvas(w, h);
+  const ox = out.getContext('2d');
+  ox.imageSmoothingEnabled = false;
+  ox.drawImage(small, 0, 0, gw * 8, gh * 8);
+  return out;
+}
+
 /** NovelAI wants white = inpaint, quantised to the 8x8 latent grid. */
 export function encodeMask(mask, w, h) {
   const gw = Math.ceil(w / 8), gh = Math.ceil(h / 8);
@@ -200,12 +217,13 @@ export function activeCharacters(g = state.gen, resolved = null) {
 
 export function randomSeed() { return Math.floor(Math.random() * 4294967295); }
 
-export function costEstimate() {
+export function costEstimate(opts = {}) {
   const g = state.gen;
   const { model, medium } = promptParts(g, { dry: true });
   const sub = lastSubscription;
   let w = g.width, h = g.height, strength = 1;
-  if (base.canvas) { w = snap64(base.canvas.width); h = snap64(base.canvas.height); strength = g.i2i.strength; }
+  const src = opts.canvas || base.canvas;
+  if (src) { w = snap64(src.width); h = snap64(src.height); strength = g.i2i.strength; }
   const refs = model.caps.characterReference ? g.refs.filter((r) => r.enabled).length : 0;
   const vibes = model.caps.vibeTransfer && !refs ? g.vibes.filter((v) => v.enabled).length : 0;
   const est = estimateAnlas({ width: w, height: h, steps: medium ? 14 : g.steps, isOpus: !!sub?.isOpus, strength, preciseRefs: refs, vibes, medium });

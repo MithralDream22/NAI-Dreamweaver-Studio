@@ -1,163 +1,412 @@
-// Layers — an editable object layer above the image (port of the Layers userscript).
-// Objects stay editable until you commit them; brush strokes always go under them.
+// Layers: the layer stack panel (thumbnails, visibility, alpha lock, opacity, blend, reorder, merge…)
+// and the Move & Transform tool. Pixel layers move by dragging; object layers (pasted images, stamps,
+// text, shapes) keep their own transform with box and true-perspective modes until rasterised.
+// Extends the object layer of the Layers userscript into a full layer system.
 
-import { h, clear, makeCanvas, promptDialog, toast } from '../util.js';
-import { slider, switchEl } from '../ui/widgets.js';
-import { drawObj, objBounds, bakeObj, makeObj } from './editor.js';
-import { createTransformer, transformButtons } from './transform.js';
+import { h, clear, clamp, makeCanvas, cloneCanvas, promptDialog, popupMenu, toast } from '../util.js';
+import { slider, switchEl, select } from '../ui/widgets.js';
+import { drawObj, objBounds, makeObj, newRasterLayer } from './editor.js';
+import { createTransformer, transformButtons, resetPerspective, objCorners, transformPrefs } from './transform.js';
+import { saveStampFromCanvas } from './stamps.js';
+import { maskOp } from './mask.js';
 
-let E = null, selId = null, transformer = null;
-const sel = () => E.doc.objects.find((o) => o.id === selId) || null;
-const snapshot = () => E.doc.objects.map((o) => ({ ...o }));
-function restore(list) { E.doc.objects = list.map((o) => ({ ...o })); if (!sel()) selId = null; E.requestDraw(); E.refreshPanel(); }
+let E = null, transformer = null;
 
-/** Wrap a change to the object list as one undo step. */
-function change(label, fn) {
-  const before = snapshot();
-  fn();
-  const after = snapshot();
-  E.pushCustom(() => restore(before), () => restore(after), label);
-  E.requestDraw(); E.refreshPanel(); hud();
+export const BLENDS = [
+  ['source-over', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay'],
+  ['darken', 'Darken'], ['lighten', 'Lighten'], ['color-dodge', 'Color dodge'], ['color-burn', 'Color burn'],
+  ['hard-light', 'Hard light'], ['soft-light', 'Soft light'], ['difference', 'Difference'],
+  ['hue', 'Hue'], ['saturation', 'Saturation'], ['color', 'Color'], ['luminosity', 'Luminosity'],
+];
+const SUB_ICON = { image: '🖼', text: 'T', shape: '◆', stamp: '⭐' };
+
+// ------------------------------------------------------------------ layer commands
+
+/** Render one layer on its own (full document size, its opacity ignored). */
+function renderLayer(L) {
+  if (L.kind === 'raster' && !L.dx && !L.dy) return L.canvas;
+  const c = makeCanvas(E.doc.w, E.doc.h);
+  drawObj(c.getContext('2d'), { ...L, visible: true, opacity: 1, blend: 'source-over' });
+  return c;
 }
 
-function hitTest(p) {
-  for (let i = E.doc.objects.length - 1; i >= 0; i--) {
-    const o = E.doc.objects[i];
-    if (!o.visible) continue;
-    const dx = p.x - o.cx, dy = p.y - o.cy, c = Math.cos(-o.rot), s = Math.sin(-o.rot);
-    const lx = (dx * c - dy * s) / o.sx + o.canvas.width / 2, ly = (dx * s + dy * c) / o.sy + o.canvas.height / 2;
-    if (lx < 0 || ly < 0 || lx >= o.canvas.width || ly >= o.canvas.height) continue;
-    const a = o.canvas.getContext('2d', { willReadFrequently: true }).getImageData(lx | 0, ly | 0, 1, 1).data[3];
-    if (a > 10) return o;
+export const layerCmd = {
+  new() { E.addLayer(newRasterLayer(E.doc.w, E.doc.h), { label: 'New layer' }); },
+  duplicate() {
+    const L = E.active();
+    if (!L) return;
+    const d = { ...L, id: Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4), name: L.name + ' copy', corners: L.corners?.map((c) => ({ ...c })) || null, params: L.params ? JSON.parse(JSON.stringify(L.params)) : L.params };
+    if (L.kind === 'raster') d.canvas = cloneCanvas(L.canvas);
+    E.addLayer(d, { label: 'Duplicate layer' });
+  },
+  delete() {
+    const L = E.active();
+    if (!L) return;
+    if (E.doc.layers.length === 1) { toast('The last layer can’t be deleted. Clear it instead.'); return; }
+    E.layersChange('Delete layer', () => {
+      const i = E.doc.layers.indexOf(L);
+      E.doc.layers.splice(i, 1);
+      E.doc.activeId = (E.doc.layers[i - 1] || E.doc.layers[0]).id;
+    });
+  },
+  mergeDown() {
+    const L = E.active();
+    const i = E.doc.layers.indexOf(L);
+    if (!L || i <= 0) { toast('Nothing below to merge into.'); return; }
+    const below = E.doc.layers[i - 1];
+    E.layersChange('Merge down', () => {
+      const m = newRasterLayer(E.doc.w, E.doc.h, below.name);
+      Object.assign(m, { visible: below.visible, opacity: below.opacity, blend: below.blend, lockAlpha: below.lockAlpha });
+      const x = m.canvas.getContext('2d');
+      x.drawImage(renderLayer(below), 0, 0);
+      if (L.visible) drawObj(x, L);
+      E.doc.layers.splice(i - 1, 2, m);
+      E.doc.activeId = m.id;
+    });
+  },
+  mergeVisible() {
+    const vis = E.doc.layers.filter((l) => l.visible);
+    if (vis.length < 2) return;
+    E.layersChange('Merge visible', () => {
+      const m = newRasterLayer(E.doc.w, E.doc.h, 'Merged');
+      const x = m.canvas.getContext('2d');
+      for (const l of vis) drawObj(x, l);
+      const first = E.doc.layers.indexOf(vis[0]);
+      E.doc.layers = E.doc.layers.filter((l) => !l.visible);
+      E.doc.layers.splice(Math.min(first, E.doc.layers.length), 0, m);
+      E.doc.activeId = m.id;
+    });
+  },
+  flatten() {
+    E.layersChange('Flatten image', () => {
+      const m = newRasterLayer(E.doc.w, E.doc.h, 'Background');
+      const x = m.canvas.getContext('2d');
+      for (const l of E.doc.layers) if (l.visible) drawObj(x, l);
+      E.doc.layers = [m];
+      E.doc.activeId = m.id;
+    });
+  },
+  rasterize() { const L = E.active(); if (L?.kind === 'object') E.rasterize(L); },
+  /** Pixel layer → transformable object (cropped to its content). */
+  transform() {
+    const L = E.active();
+    if (!L || L.kind !== 'raster') return;
+    const b = alphaBounds(L.canvas);
+    if (!b) { toast('This layer is empty.'); return; }
+    E.layersChange('Free transform', () => {
+      const c = makeCanvas(b.w, b.h);
+      c.getContext('2d').drawImage(L.canvas, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+      const o = makeObj(c, b.x + b.w / 2, b.y + b.h / 2, { id: L.id, name: L.name, opacity: L.opacity, blend: L.blend, visible: L.visible, sub: 'image' });
+      E.doc.layers[E.doc.layers.indexOf(L)] = o;
+    });
+  },
+  clear() {
+    const L = E.active();
+    if (!L) return;
+    if (L.kind === 'object') { layerCmd.delete(); return; }
+    const commit = E.beginEdit(L.id);
+    L.canvas.getContext('2d').clearRect(0, 0, E.doc.w, E.doc.h);
+    commit('Clear layer');
+  },
+  move(dir) {
+    const L = E.active();
+    const a = E.doc.layers, i = a.indexOf(L), j = i + dir;
+    if (!L || j < 0 || j >= a.length) return;
+    E.layersChange(dir > 0 ? 'Move layer up' : 'Move layer down', () => { [a[i], a[j]] = [a[j], a[i]]; });
+  },
+  toStamp() {
+    const L = E.active();
+    if (!L) return;
+    const c = renderLayer(L), b = alphaBounds(c);
+    if (!b) return;
+    const crop = makeCanvas(b.w, b.h);
+    crop.getContext('2d').drawImage(c, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+    saveStampFromCanvas(crop, L.name);
+  },
+};
+
+function alphaBounds(canvas) {
+  const W = canvas.width, H = canvas.height;
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) {
+    const row = y * W * 4;
+    for (let x = 0; x < W; x++) if (d[row + x * 4 + 3] > 2) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
+/** Topmost visible layer with a non-transparent pixel at p. */
+const hitCv = makeCanvas(1, 1), hitCtx = hitCv.getContext('2d', { willReadFrequently: true });
+function hitLayer(p) {
+  for (let i = E.doc.layers.length - 1; i >= 0; i--) {
+    const L = E.doc.layers[i];
+    if (!L.visible) continue;
+    if (L.kind === 'object') { const b = objBounds(L); if (p.x < b.x || p.y < b.y || p.x > b.x + b.w || p.y > b.y + b.h) continue; }
+    hitCtx.setTransform(1, 0, 0, 1, 0, 0);
+    hitCtx.clearRect(0, 0, 1, 1);
+    hitCtx.translate(-Math.floor(p.x), -Math.floor(p.y));
+    drawObj(hitCtx, { ...L, opacity: 1, blend: 'source-over' });
+    if (hitCtx.getImageData(0, 0, 1, 1).data[3] > 12) return L;
   }
   return null;
 }
 
-function hud() {
-  if (E.tool?.id !== 'layers') return;
-  const o = sel();
-  if (!o) { E.setHud(null); return; }
-  const b = objBounds(o);
-  E.setHud([...transformButtons(E, o, () => E.refreshPanel()),
-    h('button.btn.primary', { title: 'Commit into image (Enter)', on: { click: commitSel } }, '⬇ Commit'),
-    h('button.btn', { title: 'Delete (Del)', on: { click: delSel } }, '🗑')], { x: b.x + b.w / 2, y: b.y + b.h });
-}
+// ------------------------------------------------------------------ Move & Transform tool
 
-function commitSel() {
-  const o = sel();
-  if (!o) return;
-  const before = snapshot();
-  const r = objBounds(o);
-  bakeObj(o, 'Commit object');            // pushes an image entry
-  const imgEntry = E.undoStack.pop();
-  E.doc.objects = E.doc.objects.filter((x) => x !== o);
-  selId = null;
-  const after = snapshot();
-  E.pushCustom(() => { applyRect(imgEntry, 'before'); restore(before); }, () => { applyRect(imgEntry, 'after'); restore(after); }, 'Commit object');
-  E.refreshPanel(); hud(); E.requestDraw();
-}
-function commitAll() {
-  const vis = E.doc.objects.filter((o) => o.visible);
-  if (!vis.length) return;
-  const before = snapshot();
-  const commit = E.beginEdit('image');
-  const ctx = E.ctx('image');
-  for (const o of vis) drawObj(ctx, o);
-  commit('Commit all');
-  const imgEntry = E.undoStack.pop();
-  E.doc.objects = E.doc.objects.filter((o) => !o.visible);
-  selId = null;
-  const after = snapshot();
-  E.pushCustom(() => { applyRect(imgEntry, 'before'); restore(before); }, () => { applyRect(imgEntry, 'after'); restore(after); }, 'Commit all');
-  E.refreshPanel(); hud(); E.requestDraw();
-}
-function applyRect(en, which) {
-  const x = E.ctx(en.target);
-  x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(en[which], en.x, en.y); x.restore();
-}
-function delSel() { const o = sel(); if (o) change('Delete object', () => { E.doc.objects = E.doc.objects.filter((x) => x !== o); selId = null; }); }
+const mv = { autoSelect: true };
+let drag = null;   // { kind: 'raster', start, L } while moving pixels
 
-export const layersTool = {
-  id: 'layers', icon: '▤', label: 'Layers', key: 'L', cursor: 'default', allowMouse: true,
-  help: 'Objects on the layer stay editable. Click to select, drag to move, handles to scale and rotate. Enter commits the selected object into the image. Uncommitted visible objects are included when you generate.',
+export const moveTool = {
+  id: 'move', icon: '✥', label: 'Move & Transform', short: 'Move', key: 'V', cursor: 'default', allowMouse: true,
+  help: 'Click a layer’s pixels to pick it (auto-select), drag to move. Object layers show handles: corners scale (Shift = free ratio), the pink dot rotates (Shift snaps 15°). 📐 Perspective (P) gives four corner pins and edge handles. Ctrl+T turns a pixel layer into a transformable object. Arrows nudge (Shift ×10).',
   init(e) {
     E = e;
-    transformer = createTransformer(E, sel, () => hud());
-    E.on('toLayer', (obj) => {
-      change('To layer', () => { obj.name = obj.name || 'Object'; E.doc.objects.push(obj); selId = obj.id; });
-      E.setTool('layers');
-    });
-    E.on('doc', () => { selId = null; });
+    transformer = createTransformer(E, () => E.activeObject(), () => { E.coalesce(); });
+    E.on('layerCmd', (c) => layerCmd[c]?.());
   },
-  activate() { hud(); },
-  deactivate() { E.setHud(null); },
-  onDown(p) {
-    if (sel() && transformer.down(p)) { this._before = snapshot(); return; }
-    const o = hitTest(p);
-    selId = o?.id || null;
-    E.refreshPanel(); hud();
-    if (o && transformer.down(p)) this._before = snapshot();
-  },
-  onMove(p) { transformer.move(p, E.keys); },
-  onHover(p) { document.querySelector('.ed-view').style.cursor = transformer.cursorAt(p) || (hitTest(p) ? 'pointer' : 'default'); },
-  onUp() {
-    if (transformer.up() && this._before) {
-      const before = this._before, after = snapshot();
-      this._before = null;
-      E.pushCustom(() => restore(before), () => restore(after), 'Transform object');
-      hud(); E.refreshPanel();
+  onDown(p, ev) {
+    const o = E.activeObject();
+    if (o && transformer.hit(p)) { E.coalesceStart('Transform'); transformer.down(p); return; }
+    let L = E.active();
+    if (mv.autoSelect !== ev.ctrlKey) {
+      const hit = hitLayer(p);
+      if (hit && hit !== L) { E.setActive(hit.id); L = hit; }
     }
+    if (!L || !L.visible) return;
+    if (L.kind === 'object') { E.coalesceStart('Move'); transformer.down(p); return; }
+    drag = { kind: 'raster', start: p, L };
   },
+  onMove(p) {
+    if (drag) { drag.L.dx = Math.round(p.x - drag.start.x); drag.L.dy = Math.round(p.y - drag.start.y); E.changed(); return; }
+    transformer.move(p, E.keys);
+  },
+  onHover(p) {
+    const c = E.activeObject() ? transformer.cursorAt(p) : null;
+    E.viewEl().style.cursor = c || 'move';
+  },
+  onUp() {
+    if (drag) {
+      const { L } = drag;
+      drag = null;
+      const dx = L.dx || 0, dy = L.dy || 0;
+      L.dx = L.dy = 0;
+      if (!dx && !dy) return;
+      const commit = E.beginEdit(L.id);
+      const t = cloneCanvas(L.canvas), x = L.canvas.getContext('2d');
+      x.clearRect(0, 0, E.doc.w, E.doc.h);
+      x.drawImage(t, dx, dy);
+      commit('Move layer');
+      return;
+    }
+    if (transformer.up()) { E.flushCoalesce(); E.refreshPanel(); }
+  },
+  onCancel() { if (drag) { drag.L.dx = drag.L.dy = 0; drag = null; E.changed(); } },
   onKey(e) {
-    const o = sel();
-    if (!o) return false;
-    if (e.key === 'Enter') { commitSel(); return true; }
-    if (e.key === 'Delete' || e.key === 'Backspace') { delSel(); return true; }
-    if (e.key === 'PageUp' || e.key === 'PageDown') { move(o, e.key === 'PageUp' ? 1 : -1); return true; }
+    const L = E.active();
+    if (!L) return false;
+    const k = e.key.toLowerCase();
+    if (k === 'p' && L.kind === 'object') { togglePersp(L); return true; }
+    if (e.key === 'Enter' && L.kind === 'object') { layerCmd.rasterize(); return true; }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey) { layerCmd.delete(); return true; }
     if (e.key.startsWith('Arrow')) {
       const s = e.shiftKey ? 10 : 1;
-      change('Nudge', () => { if (e.key === 'ArrowLeft') o.cx -= s; if (e.key === 'ArrowRight') o.cx += s; if (e.key === 'ArrowUp') o.cy -= s; if (e.key === 'ArrowDown') o.cy += s; });
+      const dx = e.key === 'ArrowLeft' ? -s : e.key === 'ArrowRight' ? s : 0, dy = e.key === 'ArrowUp' ? -s : e.key === 'ArrowDown' ? s : 0;
+      if (L.kind === 'object') {
+        E.coalesceStart('Nudge');
+        L.cx += dx; L.cy += dy;
+        if (L.corners) L.corners = L.corners.map((c) => ({ x: c.x + dx, y: c.y + dy }));
+        E.coalesce();
+      } else {
+        const commit = E.beginEdit(L.id);
+        const t = cloneCanvas(L.canvas), x = L.canvas.getContext('2d');
+        x.clearRect(0, 0, E.doc.w, E.doc.h); x.drawImage(t, dx, dy);
+        commit('Nudge layer');
+      }
       return true;
     }
     return false;
   },
-  drawOverlay(ctx) { if (sel()) transformer.draw(ctx); },
-  panel(el) {
-    const o = sel();
-    el.append(switchEl('Show object layer', E.layersVisible !== false, (v) => { E.layersVisible = v; E.requestDraw(); }, 'Hide objects temporarily, e.g. to paint underneath'));
-    const list = h('div.layer-list');
-    [...E.doc.objects].reverse().forEach((ob) => {
-      const th = makeCanvas(32, 32), tx = th.getContext('2d');
-      const k = Math.min(32 / ob.canvas.width, 32 / ob.canvas.height);
-      tx.drawImage(ob.canvas, (32 - ob.canvas.width * k) / 2, (32 - ob.canvas.height * k) / 2, ob.canvas.width * k, ob.canvas.height * k);
-      const name = h('span.grow', ob.name);
-      name.addEventListener('dblclick', async () => { const n = await promptDialog('Rename object', ob.name); if (n) change('Rename', () => { ob.name = n; }); });
-      list.append(h('div.layer-row' + (ob.id === selId ? '.sel' : ''), { on: { click: () => { selId = ob.id; E.refreshPanel(); hud(); E.requestDraw(); } } },
-        th, name,
-        h('button.icon-btn.sm', { title: ob.visible ? 'Hide' : 'Show', on: { click: (e) => { e.stopPropagation(); change('Visibility', () => { ob.visible = !ob.visible; }); } } }, ob.visible ? '👁' : '◌')));
-    });
-    if (!E.doc.objects.length) list.append(h('p.small.muted', 'No objects yet. Use Cut→Layer / Copy→Layer in Select, “To layer” on a floating object, or drop an image here.'));
-    el.append(h('div.label', 'Objects (top first)'), list);
-    if (o) {
-      el.append(h('div.card.col',
-        slider('Opacity', 0, 1, 0.01, o.opacity, (v) => { o.opacity = v; E.requestDraw(); }),
-        h('div.row.wrap',
-          h('button.btn.small', { title: 'Bring forward (Page Up)', on: { click: () => move(o, 1) } }, '▲'),
-          h('button.btn.small', { title: 'Send backward (Page Down)', on: { click: () => move(o, -1) } }, '▼'),
-          h('button.btn.small', { on: { click: () => change('Duplicate', () => { const d = { ...o, id: Math.random().toString(36).slice(2), name: o.name + ' copy', cx: o.cx + 16, cy: o.cy + 16 }; E.doc.objects.push(d); selId = d.id; }) } }, '⧉ Duplicate'),
-          h('button.btn.small.danger', { on: { click: delSel } }, '🗑 Delete')),
-        h('div.row.wrap', ...transformButtons(E, o, () => E.refreshPanel()))));
+  drawOverlay(ctx) {
+    const o = E.activeObject();
+    if (o && o.visible) transformer.draw(ctx);
+    else if (E.active()?.kind === 'raster' && drag) {
+      ctx.save(); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 1 / E.view.zoom; ctx.setLineDash([5 / E.view.zoom, 4 / E.view.zoom]);
+      ctx.strokeRect(drag.L.dx, drag.L.dy, E.doc.w, E.doc.h); ctx.restore();
     }
-    el.append(h('div.row.wrap',
-      h('button.btn.small.primary', { disabled: !o, on: { click: commitSel } }, '⬇ Commit into image'),
-      h('button.btn.small', { disabled: !E.doc.objects.length, on: { click: commitAll } }, '⬇ Commit all')));
   },
+  statusText() { const o = E.activeObject(); return o ? (o.corners ? 'perspective' : `${Math.round(Math.abs(o.sx) * 100)}% · ${Math.round((o.rot * 180) / Math.PI)}°`) : ''; },
+  options(el) {
+    const L = E.active();
+    el.append(switchEl('Auto-select', mv.autoSelect, (v) => { mv.autoSelect = v; }, 'Clicking picks the layer under the cursor (hold Ctrl for the opposite)'), h('span.opt-sep'));
+    if (!L) return;
+    if (L.kind === 'object') {
+      el.append(...transformButtons(E, L, () => { E.coalesce(); E.flushCoalesce(); E.refreshPanel(); }, () => E.coalesceStart('Transform')),
+        h('span.opt-sep'),
+        h('button.btn.small', { title: 'Center on the canvas', on: { click: () => center(L) } }, '⊕ Center'),
+        h('button.btn.small', { title: 'Make it cover the whole canvas', on: { click: () => fitTo(L, 'cover') } }, '⛶ Fill'),
+        h('button.btn.small', { title: 'Turn into pixels (Enter) so you can paint on it', on: { click: () => layerCmd.rasterize() } }, '▦ Rasterise'));
+    } else {
+      el.append(h('button.btn.small', { title: 'Scale, rotate or warp the pixels of this layer (Ctrl+T)', on: { click: () => layerCmd.transform() } }, '⤧ Free transform'),
+        h('span.small.muted', 'Drag to move the layer · arrows nudge'));
+    }
+  },
+  panel(el) { layerProps(el, true); },
 };
 
-function move(o, dir) {
-  change('Reorder', () => {
-    const a = E.doc.objects, i = a.indexOf(o), j = i + dir;
-    if (j < 0 || j >= a.length) return;
-    [a[i], a[j]] = [a[j], a[i]];
-  });
+function togglePersp(o) {
+  E.coalesceStart('Perspective');
+  if (o.corners) resetPerspective(o); else o.corners = objCorners(o);
+  E.coalesce(); E.flushCoalesce(); E.refreshPanel();
+}
+function center(o) {
+  E.coalesceStart('Center');
+  const dx = E.doc.w / 2 - o.cx, dy = E.doc.h / 2 - o.cy;
+  o.cx += dx; o.cy += dy;
+  if (o.corners) o.corners = o.corners.map((c) => ({ x: c.x + dx, y: c.y + dy }));
+  E.coalesce(); E.flushCoalesce();
+}
+function fitTo(o, how) {
+  E.coalesceStart('Fill canvas');
+  o.corners = null; o.rot = 0;
+  const k = (how === 'cover' ? Math.max : Math.min)(E.doc.w / o.canvas.width, E.doc.h / o.canvas.height);
+  o.sx = o.sy = k; o.cx = E.doc.w / 2; o.cy = E.doc.h / 2;
+  E.coalesce(); E.flushCoalesce(); E.refreshPanel();
+}
+
+/** Properties of the active layer: name, opacity, blend, lock, and transform numbers for objects. */
+function layerProps(el, full) {
+  const L = E.active();
+  if (!L) { el.append(h('p.small.muted', 'No layer selected.')); return; }
+  const set = (label, fn) => { E.coalesceStart(label); fn(); E.coalesce(); };
+  el.append(h('div.row', h('span.chip', L.kind === 'object' ? `${SUB_ICON[L.sub] || '🖼'} ${L.sub === 'text' ? 'Text' : L.sub === 'shape' ? 'Shape' : 'Object'} layer` : '▦ Pixel layer'), h('b.grow.ellipsis', L.name)));
+  if (full && L.kind === 'object') {
+    const num = (label, get, setv, step = 1, unit = '') => {
+      const inp = h('input.field.num', { type: 'number', step, value: +get().toFixed(step < 1 ? 2 : 0) });
+      inp.addEventListener('change', () => { set('Transform', () => setv(+inp.value || 0)); E.refreshPanel(); });
+      return h('label.num-field', h('span.small.muted', label), inp, unit ? h('span.small.muted', unit) : null);
+    };
+    if (!L.corners) {
+      el.append(h('div.num-grid',
+        num('X', () => L.cx, (v) => { L.cx = v; }),
+        num('Y', () => L.cy, (v) => { L.cy = v; }),
+        num('W', () => Math.abs(L.sx) * 100, (v) => { const k = Math.max(1, v) / 100 / Math.abs(L.sx || 1); L.sx *= k; if (transformPrefs.keepRatio) L.sy *= k; }, 1, '%'),
+        num('H', () => Math.abs(L.sy) * 100, (v) => { L.sy = Math.sign(L.sy || 1) * Math.max(1, v) / 100; }, 1, '%'),
+        num('∠', () => (L.rot * 180) / Math.PI, (v) => { L.rot = (v * Math.PI) / 180; }, 1, '°')));
+    } else el.append(h('p.small.muted', 'Perspective: drag the pink corner pins or the square edge handles. Shift keeps a corner on its diagonal. ⟲ Reset returns to a flat box.'));
+    if (L.sub === 'text' || L.sub === 'shape') el.append(h('button.btn.small', { on: { click: () => E.setTool(L.sub === 'text' ? 'text' : 'shapes') } }, L.sub === 'text' ? '✎ Edit text & style' : '✎ Edit shape & style'));
+  }
+}
+
+// ------------------------------------------------------------------ layers panel
+
+let listEl, propsEl, panelRoot, thumbT = 0;
+const thumbs = new Map();   // layer id -> {canvas, stamp}
+
+function thumbFor(L, size = 40) {
+  const k = Math.min(size / E.doc.w, size / E.doc.h);
+  const w = Math.max(1, Math.round(E.doc.w * k)), hh = Math.max(1, Math.round(E.doc.h * k));
+  const c = makeCanvas(w, hh), x = c.getContext('2d');
+  x.scale(k, k);
+  drawObj(x, { ...L, visible: true, opacity: 1, blend: 'source-over' });
+  return c;
+}
+
+export function buildLayersPanel(el) {
+  panelRoot = el;
+  const head = h('div.ly-head', h('b.grow', 'Layers'),
+    h('button.icon-btn.sm', { title: 'New layer (Ctrl+Shift+N)', on: { click: () => layerCmd.new() } }, '＋'),
+    h('button.icon-btn.sm', { title: 'Duplicate (Ctrl+J)', on: { click: () => layerCmd.duplicate() } }, '⧉'),
+    h('button.icon-btn.sm', { title: 'Move up', on: { click: () => layerCmd.move(1) } }, '▲'),
+    h('button.icon-btn.sm', { title: 'Move down', on: { click: () => layerCmd.move(-1) } }, '▼'),
+    h('button.icon-btn.sm', { title: 'Merge down (Ctrl+E)', on: { click: () => layerCmd.mergeDown() } }, '⤓'),
+    h('button.icon-btn.sm', { title: 'Delete layer', on: { click: () => layerCmd.delete() } }, '🗑'),
+    h('button.icon-btn.sm', { title: 'More', on: { click: (e) => popupMenu(e.currentTarget, [
+      { label: '⤧ Free transform (Ctrl+T)', fn: () => { E.setTool('move'); layerCmd.transform(); }, disabled: E.active()?.kind !== 'raster' },
+      { label: '▦ Rasterise layer', fn: () => layerCmd.rasterize(), disabled: E.active()?.kind !== 'object' },
+      { label: '🧹 Clear layer', fn: () => layerCmd.clear() },
+      { sep: true },
+      { label: '🎭 Layer → inpaint mask', fn: () => maskOp('fromLayer') },
+      { label: '💾 Save layer as stamp', fn: () => layerCmd.toStamp() },
+      { sep: true },
+      { label: '⤓ Merge visible', fn: () => layerCmd.mergeVisible() },
+      { label: '▭ Flatten image', fn: () => layerCmd.flatten() },
+    ]) } }, '⋯'));
+  propsEl = h('div.ly-props');
+  listEl = h('div.ly-list');
+  el.append(head, propsEl, listEl);
+  E.on('layers', renderLayers);
+  E.on('active', renderLayers);
+  E.on('layersProps', () => renderList());
+  E.on('changed', () => { clearTimeout(thumbT); thumbT = setTimeout(refreshThumbs, 250); });
+  E.on('doc', renderLayers);
+}
+
+function renderProps() {
+  if (!propsEl || !E.doc) return;
+  const L = E.active();
+  clear(propsEl);
+  if (!L) return;
+  const op = slider('Opacity', 0, 1, 0.01, L.opacity, (v) => { E.coalesceStart('Layer opacity'); L.opacity = v; E.coalesce(); });
+  propsEl.append(op,
+    h('div.row',
+      select(BLENDS, L.blend || 'source-over', (v) => E.layersChange('Blend mode', () => { L.blend = v; }), '.field.grow'),
+      L.kind === 'raster' ? h('button.icon-btn' + (L.lockAlpha ? '.on' : ''), { title: 'Lock transparency: painting only changes existing pixels', on: { click: () => E.layersChange(L.lockAlpha ? 'Unlock alpha' : 'Lock alpha', () => { L.lockAlpha = !L.lockAlpha; }) } }, L.lockAlpha ? '🔒' : '🔓') : null));
+}
+
+function renderLayers() { renderProps(); renderList(); }
+function renderList() {
+  if (!listEl || !E.doc) return;
+  clear(listEl);
+  const layers = [...E.doc.layers].reverse();
+  for (const L of layers) {
+    let th = thumbs.get(L.id);
+    if (!th || th.canvasRef !== L.canvas || th.corners !== JSON.stringify(L.corners) || th.tf !== `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}`) {
+      th = { c: thumbFor(L), canvasRef: L.canvas, corners: JSON.stringify(L.corners), tf: `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}` };
+      thumbs.set(L.id, th);
+    }
+    const name = h('span.ly-name', L.name);
+    const row = h('div.ly-row' + (L.id === E.doc.activeId ? '.on' : '') + (L.visible ? '' : '.off'), { draggable: true, dataset: { id: L.id } },
+      h('button.ly-eye', { title: L.visible ? 'Hide' : 'Show', on: { click: (e) => { e.stopPropagation(); E.layersChange(L.visible ? 'Hide layer' : 'Show layer', () => { L.visible = !L.visible; }); } } }, L.visible ? '👁' : '◌'),
+      h('span.ly-thumb', th.c),
+      h('div.ly-meta', name, h('span.ly-sub',
+        L.kind === 'object' ? (L.sub === 'text' ? 'Text' : L.sub === 'shape' ? 'Shape' : 'Object') + (L.corners ? ' · perspective' : '') : 'Pixels',
+        L.opacity < 1 ? ` · ${Math.round(L.opacity * 100)}%` : '',
+        L.blend && L.blend !== 'source-over' ? ` · ${BLENDS.find((b) => b[0] === L.blend)?.[1] || L.blend}` : '')),
+      L.lockAlpha ? h('span.ly-badge', { title: 'Alpha locked' }, '🔒') : null,
+      L.kind === 'object' ? h('span.ly-badge', { title: 'Transformable object' }, SUB_ICON[L.sub] || '🖼') : null);
+    row.addEventListener('click', () => E.setActive(L.id));
+    name.addEventListener('dblclick', async (e) => { e.stopPropagation(); const n = await promptDialog('Rename layer', L.name); if (n) E.layersChange('Rename layer', () => { L.name = n.slice(0, 40); }); });
+    row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-layer', L.id); row.classList.add('dragging'); });
+    row.addEventListener('dragend', () => row.classList.remove('dragging'));
+    row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-layer')) { e.preventDefault(); const r = row.getBoundingClientRect(); row.classList.toggle('drop-above', e.clientY < r.top + r.height / 2); row.classList.toggle('drop-below', e.clientY >= r.top + r.height / 2); } });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-above', 'drop-below'));
+    row.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const above = row.classList.contains('drop-above');
+      row.classList.remove('drop-above', 'drop-below');
+      const id = e.dataTransfer.getData('text/x-layer');
+      if (!id || id === L.id) return;
+      E.layersChange('Reorder layers', () => {
+        const a = E.doc.layers, from = a.findIndex((x) => x.id === id);
+        const [m] = a.splice(from, 1);
+        let to = a.findIndex((x) => x.id === L.id);
+        // list is top-first, the stack is bottom-first: "above" in the list = after in the stack
+        a.splice(above ? to + 1 : to, 0, m);
+      });
+    });
+    listEl.append(row);
+  }
+  for (const id of thumbs.keys()) if (!E.doc.layers.some((l) => l.id === id)) thumbs.delete(id);
+}
+function refreshThumbs() {
+  if (!listEl || !E.doc) return;
+  for (const row of listEl.querySelectorAll('.ly-row')) {
+    const L = E.layer(row.dataset.id);
+    if (!L) continue;
+    const c = thumbFor(L);
+    const slot = row.querySelector('.ly-thumb');
+    slot.replaceChildren(c);
+    thumbs.set(L.id, { c, canvasRef: L.canvas, corners: JSON.stringify(L.corners), tf: `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}` });
+  }
 }

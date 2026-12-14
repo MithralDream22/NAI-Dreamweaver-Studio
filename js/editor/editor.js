@@ -1,62 +1,212 @@
-// Canvas editor: one workspace where you paint, select, add objects, draw the inpaint mask and
-// generate (img2img / inpaint) without switching modes. Ports the NovelAI Creative Studio userscripts
-// (Core, Brushworks, Layers, Text & Shapes, Recomposite, Motion & Impact FX) to a native canvas.
+// Canvas editor v2: a layered workspace for painting, editing and inpainting.
+//  * Layers: raster layers (paint, fill, smudge, selections) and object layers (pasted images, stamps,
+//    text, shapes) that stay transformable, including true perspective.
+//  * The inpaint mask is its own tool with a NovelAI-style display (colour, opacity, border, pattern).
+//  * Tools sit in a ribbon at the top; a compact prompt panel on the left generates img2img / inpaint.
+// Tools ported from the NovelAI Creative Studio userscripts (Core, Brushworks, Layers, Text & Shapes,
+// Recomposite, Motion & Impact FX).
 
-import { h, clear, toast, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter } from '../util.js';
-import { state, events, setSettings, setGen, touchGen } from '../state.js';
+import { h, clear, toast, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter, uid } from '../util.js';
+import { state, events, setGen, touchGen } from '../state.js';
 import { modelByKey } from '../api/models.js';
 import * as gen from '../generate.js';
-import { slider, switchEl, seg } from '../ui/widgets.js';
+import { seg } from '../ui/widgets.js';
 
-import { brushTool, colorSection, brushState } from './brush.js';
+import { brushTool, colorButton } from './brush.js';
+import { maskTool, maskDisplay, maskOp } from './mask.js';
 import { selectTool, pasteFromClipboard } from './select.js';
-import { layersTool } from './layers.js';
+import { moveTool, buildLayersPanel } from './layers.js';
 import { textTool, shapesTool } from './textshapes.js';
 import { fxTool } from './fx.js';
 import { recompTool, setSnapshot } from './recomposite.js';
 import { guides, rulerTool } from './guides.js';
 import { stampsTool } from './stamps.js';
 import { openExtend } from './extend.js';
+import { drawPerspectiveWarp } from './transform.js';
+import { buildPromptPanel } from './promptPanel.js';
 
 const MAX_UNDO = 40;
 
-// ------------------------------------------------------------------ editor singleton
-
 export const E = new Emitter();
 let built = false;
-let root, viewEl, viewCv, vctx, panelEl, hudEl, railEl, statusEl, bottomEl, titleEl;
+let root, viewEl, viewCv, vctx, panelEl, layersEl, hudEl, statusEl, titleEl, ribbonEl, optionsEl, posBox, posBtn, promptPanel;
 let drawQueued = false;
 
 Object.assign(E, {
-  doc: null,                 // { w, h, image, mask, objects: [] }
+  doc: null,            // { w, h, layers: [], activeId, mask }
   view: { zoom: 1, panX: 0, panY: 0 },
-  tool: null,
+  tool: null, prevTool: null,
   tools: {},
   undoStack: [], redoStack: [],
-  maskView: { show: true, color: '#ff3d7f', opacity: 0.45 },
-  floating: null,            // { obj, kind, onCommit, onDiscard, hud?: fn }
   sourceId: null, meta: null,
-  overlays: [],              // functions(ctx) drawing in doc coords on top
+  charPos: false,
+  keys: { shift: false, alt: false, ctrl: false },
 });
 
-// ------------------------------------------------------------------ document helpers
+// ------------------------------------------------------------------ layers
+
+let layerSeq = 1;
+export function newRasterLayer(w, hh, name) {
+  return { id: uid(), kind: 'raster', name: name || `Layer ${layerSeq++}`, canvas: makeCanvas(w, hh), visible: true, opacity: 1, blend: 'source-over', lockAlpha: false };
+}
+export function makeObj(canvas, cx, cy, extra = {}) {
+  return { id: uid(), kind: 'object', sub: 'image', name: 'Object', canvas, cx, cy, sx: 1, sy: 1, rot: 0, corners: null, opacity: 1, blend: 'source-over', visible: true, ...extra };
+}
 
 export function newDoc(canvas, mask = null) {
   const w = canvas.width, hh = canvas.height;
-  const image = makeCanvas(w, hh);
-  image.getContext('2d').drawImage(canvas, 0, 0);
+  layerSeq = 1;
+  const bg = newRasterLayer(w, hh, 'Background');
+  bg.canvas.getContext('2d').drawImage(canvas, 0, 0);
   const m = makeCanvas(w, hh);
-  if (mask) m.getContext('2d').drawImage(mask, 0, 0, w, hh);
-  return { w, h: hh, image, mask: m, objects: [] };
+  const mx = m.getContext('2d', { willReadFrequently: true });
+  if (mask) mx.drawImage(mask, 0, 0, w, hh);
+  return { w, h: hh, layers: [bg], activeId: bg.id, mask: m };
 }
 
-E.ctx = (target = 'image') => E.doc[target].getContext('2d', { willReadFrequently: target === 'mask' });
+E.layer = (id) => E.doc.layers.find((l) => l.id === id) || null;
+E.active = () => E.layer(E.doc.activeId);
+E.activeObject = () => { const l = E.active(); return l && l.kind === 'object' ? l : null; };
+E.setActive = (id) => { if (E.doc.activeId === id) return; flushCoalesce(); E.doc.activeId = id; E.emit('layers'); E.emit('active'); E.refreshPanel(); E.requestDraw(); };
+
+/** Snapshot of the layer stack (canvases are shared; pixel edits have their own undo entries). */
+const cloneLayer = (l) => ({ ...l, corners: l.corners?.map((c) => ({ ...c })) || null, params: l.params ? JSON.parse(JSON.stringify(l.params)) : l.params });
+const snapshot = () => ({ layers: E.doc.layers.map(cloneLayer), activeId: E.doc.activeId });
+function restoreSnap(s) {
+  E.doc.layers = s.layers.map(cloneLayer);
+  E.doc.activeId = s.activeId;
+  E.changed(); E.emit('layers'); E.emit('restored'); E.refreshPanel();
+}
+/** Run fn as one undoable change of the layer stack / layer properties. */
+E.layersChange = (label, fn) => {
+  flushCoalesce();
+  const before = snapshot();
+  const r = fn();
+  const after = snapshot();
+  pushEntry({ kind: 'custom', undo: () => restoreSnap(before), redo: () => restoreSnap(after), label });
+  E.changed(); E.emit('layers'); E.refreshPanel();
+  return r;
+};
+/** For continuous edits (sliders, typing, handle drags): one undo step per burst of changes.
+ *  Call E.coalesceStart(label) BEFORE mutating, then E.coalesce() after each change. */
+let pendingSnap = null, pendingT = 0;
+E.coalesceStart = (label) => { if (!pendingSnap) pendingSnap = { before: snapshot(), label }; };
+E.coalesce = () => {
+  clearTimeout(pendingT);
+  pendingT = setTimeout(flushCoalesce, 800);
+  E.changed(); E.emit('layersProps');
+};
+function flushCoalesce() {
+  clearTimeout(pendingT);
+  if (!pendingSnap) return;
+  const { before, label } = pendingSnap;
+  pendingSnap = null;
+  const after = snapshot();
+  E.undoStack.push({ kind: 'custom', undo: () => restoreSnap(before), redo: () => restoreSnap(after), label });
+  if (E.undoStack.length > MAX_UNDO) E.undoStack.shift();
+  E.redoStack.length = 0;
+  updateUndoButtons();
+  E.emit('layersProps');
+}
+E.flushCoalesce = flushCoalesce;
+
+E.addLayer = (layer, { above = E.doc.activeId, select = true, label = 'New layer' } = {}) => E.layersChange(label, () => {
+  const i = E.doc.layers.findIndex((l) => l.id === above);
+  E.doc.layers.splice(i < 0 ? E.doc.layers.length : i + 1, 0, layer);
+  if (select) E.doc.activeId = layer.id;
+  return layer;
+});
+
+/** Add an image as a transformable object layer and select it with the Move tool. */
+E.addObjectLayer = (canvas, opts = {}) => {
+  let c = opts.cx != null ? { x: opts.cx, y: opts.cy } : null;
+  if (!c) { const vr = viewEl.getBoundingClientRect(); c = E.toDoc({ clientX: vr.left + vr.width / 2, clientY: vr.top + vr.height / 2 }); }
+  const o = makeObj(canvas, clamp(c.x, 0, E.doc.w), clamp(c.y, 0, E.doc.h), { name: opts.name || 'Object', sub: opts.sub || 'image', params: opts.params, rot: opts.rot || 0 });
+  if (opts.scale) o.sx = o.sy = opts.scale;
+  else if (opts.fit !== false) { const k = Math.min(1, (E.doc.w * 0.9) / canvas.width, (E.doc.h * 0.9) / canvas.height); o.sx = o.sy = k; }
+  E.addLayer(o, { label: opts.label || 'Add ' + (opts.name || 'object') });
+  if (opts.tool !== false) setTool(opts.tool || 'move');
+  return o;
+};
+
+/** The raster layer that painting tools draw on (object layers are rasterised first; none -> new layer). */
+E.rasterTarget = () => {
+  const L = E.active();
+  if (L && L.kind === 'raster') return L;
+  if (L && L.kind === 'object') { toast(`“${L.name}” was turned into a pixel layer so you can paint on it.`, { ms: 2600 }); return rasterizeLayer(L); }
+  return E.addLayer(newRasterLayer(E.doc.w, E.doc.h), { label: 'New layer' });
+};
+export function rasterizeLayer(L) {
+  return E.layersChange('Rasterise layer', () => {
+    const r = newRasterLayer(E.doc.w, E.doc.h, L.name);
+    Object.assign(r, { id: L.id, visible: L.visible, opacity: L.opacity, blend: L.blend });
+    drawObj(r.canvas.getContext('2d'), { ...L, opacity: 1, blend: 'source-over', visible: true });
+    E.doc.layers[E.doc.layers.indexOf(L)] = r;
+    return r;
+  });
+}
+E.rasterize = rasterizeLayer;
+
+function resolve(target) {
+  if (target === 'mask') return { id: 'mask', canvas: E.doc.mask };
+  if (target === 'image' || target === 'active' || target == null) { const L = E.rasterTarget(); return { id: L.id, canvas: L.canvas }; }
+  if (typeof target === 'object' && target.canvas) return { id: target.id, canvas: target.canvas };
+  const L = E.layer(target);
+  return L ? { id: L.id, canvas: L.canvas } : null;
+}
+E.ctx = (target = 'active') => resolve(target).canvas.getContext('2d', { willReadFrequently: target === 'mask' });
+E.canvasOf = (target) => resolve(target)?.canvas;
+
+// ------------------------------------------------------------------ composite
+
+let compCache = null;
+E.changed = () => { compCache = null; E.emit('changed'); E.requestDraw(); };
+E.maskChanged = () => { maskDisplay.invalidate(); E.requestDraw(); E.emit('changed'); E.emit('mask'); };
+
+export function drawObj(ctx, o) {
+  if (!o.visible) return;
+  ctx.save();
+  ctx.globalAlpha *= o.opacity ?? 1;
+  if (o.blend && o.blend !== 'source-over') ctx.globalCompositeOperation = o.blend;
+  if (o.kind === 'raster') { ctx.drawImage(o.canvas, o.dx || 0, o.dy || 0); ctx.restore(); return; }
+  if (o.corners) { drawPerspectiveWarp(ctx, o.canvas, o.corners); ctx.restore(); return; }
+  ctx.translate(o.cx, o.cy);
+  ctx.rotate(o.rot);
+  ctx.scale(o.sx, o.sy);
+  ctx.drawImage(o.canvas, -o.canvas.width / 2, -o.canvas.height / 2);
+  ctx.restore();
+}
+export function objBounds(o) {
+  if (o.kind === 'raster') return { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
+  if (o.corners) {
+    const xs = o.corners.map((p) => p.x), ys = o.corners.map((p) => p.y);
+    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  }
+  const hw = (o.canvas.width * Math.abs(o.sx)) / 2, hh = (o.canvas.height * Math.abs(o.sy)) / 2;
+  const c = Math.abs(Math.cos(o.rot)), s = Math.abs(Math.sin(o.rot));
+  const ex = hw * c + hh * s, ey = hw * s + hh * c;
+  return { x: o.cx - ex, y: o.cy - ey, w: ex * 2, h: ey * 2 };
+}
+
+/** Visible layers flattened into one canvas. */
+export function flatten({ exclude = null, only = null } = {}) {
+  const c = makeCanvas(E.doc.w, E.doc.h);
+  const x = c.getContext('2d');
+  for (const L of E.doc.layers) if (L.visible && L.id !== exclude && (!only || only.includes(L.id))) drawObj(x, L);
+  return c;
+}
+E.composite = () => (compCache ||= flatten());
+E.drawLayer = (ctx, L) => drawObj(ctx, L);
+E.newRasterLayer = newRasterLayer;
+E.flatten = flatten;
+
+// ------------------------------------------------------------------ view helpers
+
 E.requestDraw = () => {
   if (drawQueued) return;
   drawQueued = true;
   requestAnimationFrame(() => { drawQueued = false; draw(); });
 };
-E.maskChanged = () => { maskTint = null; E.requestDraw(); E.emit('changed'); };
 E.toDoc = (e) => {
   const r = viewCv.getBoundingClientRect();
   return { x: (e.clientX - r.left - E.view.panX) / E.view.zoom, y: (e.clientY - r.top - E.view.panY) / E.view.zoom };
@@ -65,9 +215,14 @@ E.toScreen = (x, y) => {
   const r = viewCv.getBoundingClientRect();
   return { x: r.left + E.view.panX + x * E.view.zoom, y: r.top + E.view.panY + y * E.view.zoom };
 };
+E.viewRect = () => viewCv.getBoundingClientRect();
+E.viewEl = () => viewEl;
 E.status = (t) => { statusEl.textContent = t || ''; };
-E.refreshPanel = () => renderPanel();
+E.refreshPanel = () => { renderPanel(); renderOptions(); };
+E.refreshOptions = () => renderOptions();
+let hudAnchor = null;
 E.setHud = (content, anchorDoc) => {
+  if (!hudEl) return;
   clear(hudEl);
   if (!content) { hudEl.classList.add('hidden'); return; }
   hudEl.append(...[content].flat());
@@ -75,15 +230,11 @@ E.setHud = (content, anchorDoc) => {
   hudAnchor = anchorDoc || null;
   placeHud();
 };
-let hudAnchor = null;
 function placeHud() {
   if (hudEl.classList.contains('hidden')) return;
   const vr = viewEl.getBoundingClientRect();
   let x = 12, y = 12;
-  if (hudAnchor) {
-    const s = E.toScreen(hudAnchor.x, hudAnchor.y);
-    x = s.x - vr.left - hudEl.offsetWidth / 2; y = s.y - vr.top + 14;
-  }
+  if (hudAnchor) { const s = E.toScreen(hudAnchor.x, hudAnchor.y); x = s.x - vr.left - hudEl.offsetWidth / 2; y = s.y - vr.top + 14; }
   hudEl.style.left = clamp(x, 6, vr.width - hudEl.offsetWidth - 6) + 'px';
   hudEl.style.top = clamp(y, 6, vr.height - hudEl.offsetHeight - 6) + 'px';
 }
@@ -102,46 +253,51 @@ export function clampRect(x, y, w, hh) {
 // ------------------------------------------------------------------ undo
 
 function pushEntry(entry) {
+  flushCoalesce();
   E.undoStack.push(entry);
   if (E.undoStack.length > MAX_UNDO) E.undoStack.shift();
   E.redoStack.length = 0;
   updateUndoButtons();
 }
-/** Record a pixel edit. Call BEFORE editing: returns commit() to call after editing. */
+/** Record a pixel edit on a layer (id / layer / 'active') or 'mask'. Call before editing; call commit() after. */
 E.beginEdit = (target, rect) => {
-  const r = rect ? clampRect(rect.x, rect.y, rect.w, rect.h) : { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
+  const t = resolve(target);
+  if (!t) return () => {};
+  const r = rect ? clampRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2) : { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
   if (!r) return () => {};
-  const before = captureRect(E.doc[target], r.x, r.y, r.w, r.h);
+  const before = captureRect(t.canvas, r.x, r.y, r.w, r.h);
   return (label = 'edit') => {
-    const after = captureRect(E.doc[target], r.x, r.y, r.w, r.h);
-    pushEntry({ kind: 'rect', target, ...r, before, after, label });
-    if (target === 'mask') E.maskChanged(); else { E.requestDraw(); E.emit('changed'); }
+    const after = captureRect(t.canvas, r.x, r.y, r.w, r.h);
+    pushEntry({ kind: 'rect', target: t.id, ...r, before, after, label });
+    if (t.id === 'mask') E.maskChanged(); else { E.changed(); E.emit('pixels', t.id); }
   };
 };
-/** Record an edit whose "before" was captured elsewhere. */
 E.pushRect = (target, r, before, label = 'edit') => {
-  const after = captureRect(E.doc[target], r.x, r.y, r.w, r.h);
-  pushEntry({ kind: 'rect', target, ...r, before, after, label });
-  E.emit('changed');
+  const t = resolve(target);
+  const after = captureRect(t.canvas, r.x, r.y, r.w, r.h);
+  pushEntry({ kind: 'rect', target: t.id, ...r, before, after, label });
+  if (t.id === 'mask') E.maskChanged(); else { E.changed(); E.emit('pixels', t.id); }
 };
 E.pushCustom = (undo, redo, label = 'edit') => pushEntry({ kind: 'custom', undo, redo, label });
-/** Whole-document change (resize, new image from generation). */
-E.pushDoc = (label, prevDoc) => pushEntry({ kind: 'doc', before: prevDoc, after: E.doc, label });
 
 function applyEntry(en, dir) {
   if (en.kind === 'rect') {
-    const ctx = E.ctx(en.target);
-    ctx.save(); ctx.globalCompositeOperation = 'copy';
-    ctx.drawImage(dir === 'undo' ? en.before : en.after, en.x, en.y);
-    ctx.restore();
-    if (en.target === 'mask') E.maskChanged();
+    const cv = en.target === 'mask' ? E.doc.mask : E.layer(en.target)?.canvas;
+    if (cv) {
+      const ctx = cv.getContext('2d');
+      ctx.save(); ctx.globalCompositeOperation = 'copy';
+      ctx.drawImage(dir === 'undo' ? en.before : en.after, en.x, en.y);
+      ctx.restore();
+    }
+    if (en.target === 'mask') E.maskChanged(); else { E.changed(); E.emit('pixels', en.target); }
   } else if (en.kind === 'custom') (dir === 'undo' ? en.undo : en.redo)();
-  else if (en.kind === 'doc') { E.doc = dir === 'undo' ? en.before : en.after; E.maskChanged(); E.emit('doc'); }
+  else if (en.kind === 'doc') { E.doc = dir === 'undo' ? en.before : en.after; E.maskChanged(); E.changed(); E.emit('doc'); E.emit('layers'); E.fit(); }
+  E.refreshPanel();
   E.requestDraw();
-  E.emit('changed');
 }
 E.undo = () => {
   if (E.tool?.onUndo?.()) return;
+  flushCoalesce();
   const en = E.undoStack.pop();
   if (!en) return;
   applyEntry(en, 'undo');
@@ -150,6 +306,7 @@ E.undo = () => {
   updateUndoButtons();
 };
 E.redo = () => {
+  flushCoalesce();
   const en = E.redoStack.pop();
   if (!en) return;
   applyEntry(en, 'redo');
@@ -160,57 +317,9 @@ E.redo = () => {
 let undoBtn, redoBtn;
 function updateUndoButtons() { if (undoBtn) { undoBtn.disabled = !E.undoStack.length; redoBtn.disabled = !E.redoStack.length; } }
 
-// ------------------------------------------------------------------ objects (shared by floating items & layers)
-
-/** obj: {canvas, cx, cy, sx, sy, rot, opacity, name, visible} */
-export function makeObj(canvas, cx, cy, extra = {}) {
-  return { id: Math.random().toString(36).slice(2), canvas, cx, cy, sx: 1, sy: 1, rot: 0, opacity: 1, visible: true, name: extra.name || 'Object', ...extra };
-}
-export function drawObj(ctx, o) {
-  if (!o.visible) return;
-  ctx.save();
-  ctx.globalAlpha *= o.opacity;
-  if (o.blend) ctx.globalCompositeOperation = o.blend;
-  if (o.corners && o.warp) { o.warp(ctx, o); ctx.restore(); return; }
-  ctx.translate(o.cx, o.cy);
-  ctx.rotate(o.rot);
-  ctx.scale(o.sx, o.sy);
-  ctx.drawImage(o.canvas, -o.canvas.width / 2, -o.canvas.height / 2);
-  ctx.restore();
-}
-export function objBounds(o) {
-  if (o.corners) {
-    const xs = o.corners.map((p) => p.x), ys = o.corners.map((p) => p.y);
-    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
-  }
-  const hw = (o.canvas.width * Math.abs(o.sx)) / 2, hh = (o.canvas.height * Math.abs(o.sy)) / 2;
-  const c = Math.abs(Math.cos(o.rot)), s = Math.abs(Math.sin(o.rot));
-  const ex = hw * c + hh * s, ey = hw * s + hh * c;
-  return { x: o.cx - ex, y: o.cy - ey, w: ex * 2, h: ey * 2 };
-}
-/** Bake an object into the image (undoable). */
-export function bakeObj(o, label = 'Commit object') {
-  const b = objBounds(o);
-  const commit = E.beginEdit('image', { x: b.x - 2, y: b.y - 2, w: b.w + 4, h: b.h + 4 });
-  const ctx = E.ctx('image');
-  drawObj(ctx, { ...o, visible: true });
-  commit(label);
-}
-
 // ------------------------------------------------------------------ rendering
 
-let maskTint = null, checker = null;
-function getMaskTint() {
-  if (maskTint) return maskTint;
-  const d = E.doc;
-  maskTint = makeCanvas(d.w, d.h);
-  const x = maskTint.getContext('2d');
-  x.drawImage(d.mask, 0, 0);
-  x.globalCompositeOperation = 'source-in';
-  x.fillStyle = E.maskView.color;
-  x.fillRect(0, 0, d.w, d.h);
-  return maskTint;
-}
+let checker = null;
 function checkerPattern(ctx) {
   if (!checker) {
     checker = makeCanvas(16, 16);
@@ -225,42 +334,33 @@ function draw() {
   if (!E.doc || root.hidden) return;
   const dpr = devicePixelRatio || 1;
   const cw = viewEl.clientWidth, ch = viewEl.clientHeight;
-  if (viewCv.width !== Math.round(cw * dpr) || viewCv.height !== Math.round(ch * dpr)) {
-    viewCv.width = Math.round(cw * dpr); viewCv.height = Math.round(ch * dpr);
-  }
+  if (viewCv.width !== Math.round(cw * dpr) || viewCv.height !== Math.round(ch * dpr)) { viewCv.width = Math.round(cw * dpr); viewCv.height = Math.round(ch * dpr); }
   const x = vctx;
   x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, viewCv.width, viewCv.height);
   const { zoom, panX, panY } = E.view;
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
-  // checkerboard behind the document
-  x.save();
-  x.fillStyle = checkerPattern(x);
-  x.fillRect(panX, panY, E.doc.w * zoom, E.doc.h * zoom);
-  x.restore();
+  x.save(); x.fillStyle = checkerPattern(x); x.fillRect(panX, panY, E.doc.w * zoom, E.doc.h * zoom); x.restore();
   x.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * panX, dpr * panY);
   x.imageSmoothingEnabled = zoom < 2;
   x.imageSmoothingQuality = 'high';
-  // artwork (a tool may substitute a live preview of the image, e.g. alpha eraser)
-  x.drawImage(E.tool?.previewImage?.() || E.doc.image, 0, 0);
-  E.tool?.drawAboveImage?.(x);
-  // object layer
-  if (E.layersVisible !== false) for (const o of E.doc.objects) drawObj(x, o);
-  // floating object
-  if (E.floating) drawObj(x, E.floating.obj);
-  // inpaint mask
-  if (E.maskView.show) {
-    x.globalAlpha = E.maskView.opacity;
-    x.drawImage(E.tool?.previewMask?.() || getMaskTint(), 0, 0);
-    x.globalAlpha = 1;
+  for (const L of E.doc.layers) {
+    if (!L.visible) continue;
+    const isActive = L.id === E.doc.activeId;
+    const sub = isActive ? E.tool?.previewLayer?.(L) : null;
+    if (sub) drawObj(x, { ...L, canvas: sub });
+    else drawObj(x, L);
+    if (isActive) E.tool?.drawAboveLayer?.(x, L);
   }
-  // tool overlays and guides (doc coords)
-  E.tool?.drawOverlay?.(x);
+  if (maskDisplay.visible()) maskDisplay.draw(x, E.tool?.previewMask?.());
+  if (E.charPos) {
+    x.fillStyle = 'rgba(0,0,0,.62)';
+    x.fillRect(0, 0, E.doc.w, E.doc.h);
+    drawCharMarkers(x);
+  } else E.tool?.drawOverlay?.(x);
   guides.draw(x);
-  if (E.charPos) drawCharMarkers(x);
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
-  E.tool?.drawScreen?.(x);
-  // document border
+  if (!E.charPos) E.tool?.drawScreen?.(x);
   x.strokeStyle = 'rgba(0,0,0,.35)'; x.lineWidth = 1;
   x.strokeRect(panX - 0.5, panY - 0.5, E.doc.w * zoom + 1, E.doc.h * zoom + 1);
   placeHud();
@@ -269,75 +369,58 @@ function draw() {
 let lastPos = null;
 function statusPos() {
   if (!lastPos || !E.doc) return;
+  const L = E.active();
   const extra = E.tool?.statusText?.() || '';
-  statusEl.textContent = `${Math.round(lastPos.x)}, ${Math.round(lastPos.y)} · ${Math.round(E.view.zoom * 100)}% · ${E.doc.w}×${E.doc.h}${extra ? ' · ' + extra : ''}`;
+  statusEl.textContent = `${Math.round(lastPos.x)}, ${Math.round(lastPos.y)} · ${Math.round(E.view.zoom * 100)}% · ${E.doc.w}×${E.doc.h}${L ? ' · ' + L.name : ''}${extra ? ' · ' + extra : ''}`;
 }
-
-// ------------------------------------------------------------------ view (pan / zoom)
 
 E.fit = () => {
   const cw = viewEl.clientWidth, ch = viewEl.clientHeight;
   const z = Math.min((cw - 40) / E.doc.w, (ch - 40) / E.doc.h, 4);
-  E.view.zoom = z;
-  E.view.panX = (cw - E.doc.w * z) / 2;
-  E.view.panY = (ch - E.doc.h * z) / 2;
+  E.view.zoom = z; E.view.panX = (cw - E.doc.w * z) / 2; E.view.panY = (ch - E.doc.h * z) / 2;
   E.requestDraw();
 };
 E.zoomAt = (sx, sy, factor) => {
-  const v = E.view;
-  const nz = clamp(v.zoom * factor, 0.05, 32);
-  v.panX = sx - (sx - v.panX) * (nz / v.zoom);
-  v.panY = sy - (sy - v.panY) * (nz / v.zoom);
-  v.zoom = nz;
+  const v = E.view, nz = clamp(v.zoom * factor, 0.05, 32);
+  v.panX = sx - (sx - v.panX) * (nz / v.zoom); v.panY = sy - (sy - v.panY) * (nz / v.zoom); v.zoom = nz;
   E.requestDraw();
 };
 
 // ------------------------------------------------------------------ input
 
 const pointers = new Map();
-let pan = null, pinch = null, spaceHeld = false, toolPointer = null;
-E.keys = { shift: false, alt: false, ctrl: false };
+let pan = null, pinch = null, spaceHeld = false, toolPointer = null, markerDrag = null;
 
 function wantsPan(e) {
   if (e.button === 1 || spaceHeld) return true;
-  if (state.settings.penOnly && e.pointerType !== 'pen' && !E.tool?.allowMouse) return true;
-  return false;
+  return state.settings.penOnly && e.pointerType !== 'pen' && !E.tool?.allowMouse;
 }
+const pressure = (e) => (e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.5) : 1);
 
 function onPointerDown(e) {
   viewEl.focus({ preventScroll: true });
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (e.pointerType === 'touch' && pointers.size === 2) {
-    // second finger: cancel the stroke and start pinch
     if (toolPointer != null) { E.tool?.onCancel?.(); toolPointer = null; }
     const [a, b] = [...pointers.values()];
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
     return;
   }
-  if (wantsPan(e)) {
-    pan = { x: e.clientX, y: e.clientY, px: E.view.panX, py: E.view.panY };
-    viewCv.setPointerCapture(e.pointerId);
-    e.preventDefault();
-    return;
-  }
+  if (wantsPan(e)) { pan = { x: e.clientX, y: e.clientY, px: E.view.panX, py: E.view.panY }; viewCv.setPointerCapture(e.pointerId); e.preventDefault(); return; }
   if (e.button === 2) return;
   if (E.charPos) {
     const hit = markerAt(E.toDoc(e));
-    if (hit) { e.preventDefault(); viewCv.setPointerCapture(e.pointerId); markerDrag = { c: hit, id: e.pointerId }; return; }
+    if (hit) { e.preventDefault(); viewCv.setPointerCapture(e.pointerId); markerDrag = { c: hit, id: e.pointerId }; }
+    return;
   }
   if (!E.tool) return;
   e.preventDefault();
   viewCv.setPointerCapture(e.pointerId);
   toolPointer = e.pointerId;
-  const p = E.toDoc(e);
-  E.tool.onDown?.(p, e, pressure(e));
-}
-function pressure(e) {
-  if (e.pointerType === 'pen') return e.pressure > 0 ? e.pressure : 0.5;
-  return 1;
+  E.tool.onDown?.(E.toDoc(e), e, pressure(e));
 }
 function onPointerMove(e) {
-  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
@@ -354,42 +437,32 @@ function onPointerMove(e) {
     E.requestDraw();
     return;
   }
-  if (E.charPos && !toolPointer && markerAt(E.toDoc(e))) viewEl.style.cursor = 'grab';
-  if (pan) {
-    E.view.panX = pan.px + e.clientX - pan.x;
-    E.view.panY = pan.py + e.clientY - pan.y;
-    E.requestDraw();
-    return;
-  }
+  if (pan) { E.view.panX = pan.px + e.clientX - pan.x; E.view.panY = pan.py + e.clientY - pan.y; E.requestDraw(); return; }
   const p = E.toDoc(e);
   lastPos = p;
+  if (E.charPos) { viewEl.style.cursor = markerAt(p) ? 'grab' : 'default'; E.requestDraw(); return; }
   if (toolPointer === e.pointerId) {
-    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ce of (evs.length ? evs : [e])) E.tool?.onMove?.(E.toDoc(ce), ce, pressure(ce));
-  } else {
-    E.tool?.onHover?.(p, e);
-  }
+  } else E.tool?.onHover?.(p, e);
   E.requestDraw();
 }
 function onPointerUp(e) {
   pointers.delete(e.pointerId);
+  if (pinch && pointers.size < 2) { pinch = null; return; }
   if (markerDrag && markerDrag.id === e.pointerId) {
     const c = markerDrag.c;
     markerDrag = null;
     if (!modelByKey(state.gen.modelKey).caps.freeformPosition) { c.x = snapCell(c.x); c.y = snapCell(c.y); }
-    if (!state.gen.useCoords) { state.gen.useCoords = true; renderPosBox(); }
+    if (!state.gen.useCoords) state.gen.useCoords = true;
     touchGen('characters');
     events.emit('gen', { characters: 'reload' });
+    renderPosBox();
     E.requestDraw();
     return;
   }
-  if (pinch && pointers.size < 2) { pinch = null; return; }
   if (pan) { pan = null; return; }
-  if (toolPointer === e.pointerId) {
-    toolPointer = null;
-    E.tool?.onUp?.(E.toDoc(e), e);
-    E.requestDraw();
-  }
+  if (toolPointer === e.pointerId) { toolPointer = null; E.tool?.onUp?.(E.toDoc(e), e); E.requestDraw(); }
 }
 function onWheel(e) {
   e.preventDefault();
@@ -398,42 +471,41 @@ function onWheel(e) {
   else { E.view.panX -= e.deltaX; E.view.panY -= e.deltaY; E.requestDraw(); }
 }
 
+const TOOL_KEYS = { b: 'brush', m: 'select', w: 'select', v: 'move', t: 'text', u: 'shapes', k: 'fx', r: 'recomp', s: 'stamps', g: 'brush' };
 function onKey(e) {
-  if (root.hidden) return;
+  if (!root || root.hidden) return;
   E.keys.shift = e.shiftKey; E.keys.alt = e.altKey; E.keys.ctrl = e.ctrlKey || e.metaKey;
-  if (e.type === 'keyup') { if (e.code === 'Space') { spaceHeld = false; viewEl.style.cursor = ''; } E.tool?.onKeyUp?.(e); return; }
-  if (isTyping() || document.querySelector('.modal-wrap')) return;
+  if (e.type === 'keyup') { if (e.code === 'Space') { spaceHeld = false; viewEl.style.cursor = E.tool?.cursor || 'crosshair'; } E.tool?.onKeyUp?.(e); return; }
+  if (isTyping() || document.querySelector('.modal-wrap, .popup-menu')) return;
   if (e.code === 'Space') { spaceHeld = true; viewEl.style.cursor = 'grab'; e.preventDefault(); return; }
-  if (E.tool?.onKey?.(e)) { e.preventDefault(); return; }
-  const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? E.redo() : E.undo(); return; }
-  if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); E.redo(); return; }
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? E.redo() : E.undo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); E.redo(); return; }
   if (mod && e.key === 'Enter') { e.preventDefault(); runGenerate(); return; }
-  if (mod && e.key.toLowerCase() === 'v') { pasteFromClipboard(); e.preventDefault(); return; }
+  if (E.tool?.onKey?.(e)) { e.preventDefault(); return; }
+  if (mod && k === 'v') { pasteFromClipboard(); e.preventDefault(); return; }
+  if (mod && k === 'j') { e.preventDefault(); E.emit('layerCmd', 'duplicate'); return; }
+  if (mod && k === 'e') { e.preventDefault(); E.emit('layerCmd', 'mergeDown'); return; }
+  if (mod && e.shiftKey && k === 'n') { e.preventDefault(); E.emit('layerCmd', 'new'); return; }
+  if (mod && k === 't') { e.preventDefault(); setTool('move'); E.emit('layerCmd', 'transform'); return; }
   if (mod) return;
-  if (e.key === 'Enter' && E.floating) { e.preventDefault(); E.commitFloating(); return; }
-  if (e.key === 'Escape') {
-    if (E.floating) { E.discardFloating(); return; }
-    if (E.tool?.id !== 'brush') { setTool('brush'); return; }
-  }
-  const k = e.key.toLowerCase();
-  if (k === 'q') { brushState.target = brushState.target === 'mask' ? 'image' : 'mask'; E.emit('target'); renderPanel(); E.status(brushState.target === 'mask' ? 'Painting the inpaint mask' : 'Painting the image'); return; }
-  if (k === 'h') { E.maskView.show = !E.maskView.show; E.requestDraw(); renderBottom(); return; }
-  if (k === '0' && e.shiftKey === false && E.tool?.id !== 'brush') { E.fit(); return; }
+  if (e.key === 'Escape') { if (E.charPos) { toggleCharPos(false); return; } if (E.tool?.hidden) { setTool(E.prevTool && !E.tools[E.prevTool]?.hidden ? E.prevTool : 'brush'); return; } }
+  if (k === 'h') { maskDisplay.toggle(); E.refreshPanel(); return; }
   if (k === 'f' && e.shiftKey) { E.fit(); return; }
-  const map = { v: 'select', m: 'select', w: 'select', l: 'layers', t: 'text', u: 'shapes', k: 'fx', r: 'recomp', s: 'stamps' };
-  if (map[k] && E.tool?.id !== map[k]) { setTool(map[k]); if (k === 'w') E.emit('selectShape', 'wand'); if (k === 'm') E.emit('selectShape', 'rect'); return; }
-  if (k === 'b' && E.tool?.id !== 'brush') { setTool('brush'); return; }
+  if (k === 'q') { if (E.tool?.id === 'mask') setTool(E.prevTool && E.prevTool !== 'mask' ? E.prevTool : 'brush'); else setTool('mask'); return; }
+  const t = TOOL_KEYS[k];
+  if (t && E.tool?.id !== t) setTool(t);
+  if (k === 'w') E.emit('selectShape', 'wand');
+  if (k === 'm') E.emit('selectShape', 'rect');
 }
 
-// ------------------------------------------------------------------ character positions on the canvas
+// ------------------------------------------------------------------ character positions (dimmed view)
 
-let markerDrag = null, posBox = null;
 const MARKER_COLORS = ['#ff8fb1', '#66d9e8', '#ffd479', '#8ce99a', '#d0a2ff', '#ff9f80', '#91a7ff', '#ffb0d8'];
 const snapCell = (v) => +Math.min(0.9, Math.max(0.1, Math.round((v - 0.1) / 0.2) * 0.2 + 0.1)).toFixed(1);
 const posChars = () => state.gen.characters.filter((c) => c.enabled);
 function markerAt(p) {
-  const r = 16 / E.view.zoom;
+  const r = 18 / E.view.zoom;
   return [...posChars()].reverse().find((c) => Math.hypot(c.x * E.doc.w - p.x, c.y * E.doc.h - p.y) <= r) || null;
 }
 function drawCharMarkers(x) {
@@ -441,7 +513,7 @@ function drawCharMarkers(x) {
   const free = modelByKey(state.gen.modelKey).caps.freeformPosition;
   x.save();
   if (!free) {
-    x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 1 / z; x.setLineDash([4 / z, 4 / z]);
+    x.strokeStyle = 'rgba(255,255,255,.5)'; x.lineWidth = 1 / z; x.setLineDash([4 / z, 4 / z]);
     x.beginPath();
     for (let i = 1; i < 5; i++) { x.moveTo((W * i) / 5, 0); x.lineTo((W * i) / 5, H); x.moveTo(0, (H * i) / 5); x.lineTo(W, (H * i) / 5); }
     x.stroke(); x.setLineDash([]);
@@ -449,19 +521,20 @@ function drawCharMarkers(x) {
   const auto = !state.gen.useCoords;
   state.gen.characters.forEach((c, i) => {
     if (!c.enabled) return;
-    const cx = c.x * W, cy = c.y * H, r = 14 / z;
-    x.globalAlpha = auto ? 0.55 : 1;
-    x.fillStyle = MARKER_COLORS[i % MARKER_COLORS.length];
-    x.strokeStyle = '#000'; x.lineWidth = 2 / z;
+    const cx = c.x * W, cy = c.y * H, r = 15 / z, col = MARKER_COLORS[i % MARKER_COLORS.length];
+    x.globalAlpha = auto ? 0.6 : 1;
+    x.shadowColor = col; x.shadowBlur = 16 / z;
+    x.fillStyle = col; x.strokeStyle = '#fff'; x.lineWidth = 2.5 / z;
     x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.fill(); x.stroke();
-    x.fillStyle = '#111'; x.font = `700 ${12 / z}px system-ui`; x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText(String(i + 1), cx, cy);
+    x.shadowBlur = 0;
+    x.fillStyle = '#111'; x.font = `800 ${13 / z}px system-ui`; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(String(i + 1), cx, cy + 0.5 / z);
     const label = (c.name || `Character ${i + 1}`).slice(0, 24);
     x.font = `600 ${12 / z}px system-ui`;
-    const tw = x.measureText(label).width + 10 / z;
-    x.fillStyle = 'rgba(0,0,0,.65)';
-    x.fillRect(cx - tw / 2, cy + r + 3 / z, tw, 17 / z);
-    x.fillStyle = '#fff'; x.fillText(label, cx, cy + r + 11.5 / z);
+    const tw = x.measureText(label).width + 12 / z;
+    x.fillStyle = 'rgba(0,0,0,.85)';
+    x.fillRect(cx - tw / 2, cy + r + 4 / z, tw, 18 / z);
+    x.fillStyle = col; x.fillText(label, cx, cy + r + 13 / z);
   });
   x.restore();
 }
@@ -473,136 +546,106 @@ function renderPosBox() {
   const free = modelByKey(state.gen.modelKey).caps.freeformPosition;
   posBox.append(
     h('b', '👥 Character positions'),
-    !posChars().length ? h('div.small.muted', 'No enabled characters. Add them in the sidebar.') : null,
+    !posChars().length ? h('div.small.muted', 'No enabled characters. Add them in the prompt panel.') : null,
     seg([['ai', "AI's choice"], ['manual', 'Manual']], state.gen.useCoords ? 'manual' : 'ai', (v) => { setGen({ useCoords: v === 'manual' }); events.emit('gen', { characters: 'reload' }); E.requestDraw(); }),
-    h('div.small.muted', free ? 'Drag the markers anywhere (V5 free positioning).' : 'Drag the markers; they snap to the 5×5 grid of V4 / V4.5.'),
-    h('button.btn.small', { on: { click: () => toggleCharPos(false) } }, 'Done'));
+    h('div.small.muted', free ? 'Drag the pins anywhere (V5 free positioning).' : 'Drag the pins; they snap to the 5×5 grid of V4 / V4.5.'),
+    h('button.btn.small', { on: { click: () => toggleCharPos(false) } }, 'Done (Esc)'));
 }
 export function toggleCharPos(on = !E.charPos) {
   E.charPos = on;
   posBtn?.classList.toggle('on', on);
+  if (on) E.setHud(null);
   renderPosBox();
   E.requestDraw();
 }
-let posBtn = null;
 events.on('gen', (p) => { if (E.charPos && (p.characters || p.modelKey || p.useCoords != null)) { renderPosBox(); E.requestDraw(); } });
 
-// ------------------------------------------------------------------ floating object session
+// ------------------------------------------------------------------ helpers for tools
 
-/**
- * Start transforming a floating object. opts: {kind, onCommit(obj), onDiscard(obj), hudExtra:[buttons], keepRatio}
- */
+/** Place a canvas as a new object layer (used by paste, cut/copy, stamps). */
 E.startFloating = (obj, opts = {}) => {
-  if (E.floating) E.commitFloating();
-  E.floating = { obj, ...opts };
-  if (E.tool?.id !== opts.tool && opts.tool) setTool(opts.tool, true);
-  E.emit('floating');
-  E.requestDraw();
+  E.addLayer(makeObj(obj.canvas, obj.cx, obj.cy, { ...obj, id: uid(), kind: 'object' }), { label: 'Add ' + (obj.name || 'object') });
+  if (opts.tool !== false) setTool('move');
 };
-E.commitFloating = () => {
-  const f = E.floating;
-  if (!f) return;
-  E.floating = null;
-  if (f.onCommit) f.onCommit(f.obj); else bakeObj(f.obj, 'Commit ' + (f.kind || 'object'));
-  E.emit('floating'); E.requestDraw();
-};
-E.discardFloating = () => {
-  const f = E.floating;
-  if (!f) return;
-  E.floating = null;
-  f.onDiscard?.(f.obj);
-  E.emit('floating'); E.requestDraw();
-};
+/** Bake an object's pixels into the active raster layer. */
+export function bakeObj(o, label = 'Stamp copy') {
+  const L = E.rasterTarget();
+  const commit = E.beginEdit(L.id, objBounds(o));
+  drawObj(L.canvas.getContext('2d'), { ...o, visible: true, opacity: o.opacity ?? 1 });
+  commit(label);
+}
 
 // ------------------------------------------------------------------ tools
 
-const TOOL_DEFS = [brushTool, selectTool, layersTool, textTool, shapesTool, fxTool, recompTool, stampsTool, rulerTool];
-export function setTool(id, keepFloating = false) {
+const TOOLS = [brushTool, maskTool, selectTool, moveTool, textTool, shapesTool, stampsTool, fxTool, recompTool, rulerTool];
+export function setTool(id) {
   const t = E.tools[id];
-  if (!t) return;
-  if (E.tool === t) return;
-  if (E.floating && !keepFloating && !t.keepsFloating) E.commitFloating();
+  if (!t || E.tool === t) return;
+  flushCoalesce();
+  if (E.tool) E.prevTool = E.tool.id;
   E.tool?.deactivate?.();
   E.tool = t;
   E.setHud(null);
   t.activate?.();
-  railEl.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === id));
+  ribbonEl.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === id));
   viewEl.style.cursor = t.cursor || 'crosshair';
-  renderPanel();
+  renderPanel(); renderOptions();
   E.requestDraw();
 }
 E.setTool = setTool;
 
 function renderPanel() {
-  if (!panelEl) return;
+  if (!panelEl || !E.doc) return;
+  const keep = panelEl.scrollTop;
   clear(panelEl);
   const t = E.tool;
   if (!t) return;
-  panelEl.append(h('div.row', h('b.grow', t.label), t.help ? h('button.icon-btn.sm', { title: 'Help', on: { click: () => toast(t.help, { ms: 9000 }) } }, '?') : null));
-  t.panel?.(panelEl);
-  // mask section is always available: paint mask while any tool is active
-  panelEl.append(maskSection());
+  panelEl.append(h('div.tp-head', h('span.tp-ic', t.icon), h('b.grow', t.label), t.key ? h('kbd', t.key) : null,
+    t.help ? h('button.icon-btn.sm', { title: 'How it works', on: { click: () => toast(t.help, { ms: 10000 }) } }, '?') : null));
+  if (t.panel) t.panel(panelEl); else panelEl.append(h('p.small.muted', 'No extra settings.'));
+  panelEl.scrollTop = keep;
+  E.emit('panel');
 }
-
-function maskSection() {
-  const has = gen.maskHasContent(E.doc.mask);
-  return h('div.card.col',
-    h('div.row', h('span.label.grow', 'Inpaint mask'), h('span.small.muted', has ? 'has mask' : 'empty')),
-    h('div.row.wrap',
-      h('button.btn.small' + (E.maskView.show ? '.on' : ''), { title: 'Show / hide mask (H)', on: { click: () => { E.maskView.show = !E.maskView.show; E.requestDraw(); renderPanel(); renderBottom(); } } }, E.maskView.show ? '👁 Shown' : '👁 Hidden'),
-      h('button.btn.small', { title: 'Invert mask', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
-      h('button.btn.small', { title: 'Mask everything', on: { click: () => maskOp('all') } }, '■ All'),
-      h('button.btn.small.danger', { title: 'Clear mask', on: { click: () => maskOp('clear') } }, '✕ Clear')),
-    slider('Overlay', 0.1, 0.9, 0.05, E.maskView.opacity, (v) => { E.maskView.opacity = v; E.requestDraw(); }),
-    h('div.row', h('span.small.muted.grow', 'Overlay colour'), h('input', { type: 'color', value: E.maskView.color, on: { input: (e) => { E.maskView.color = e.target.value; E.maskChanged(); } } })),
-    h('p.small.muted', 'Press ', h('kbd', 'Q'), ' with the brush to switch between painting the image and painting the mask. Selections can be sent to the mask too.'));
-}
-export function maskOp(op) {
-  const commit = E.beginEdit('mask');
-  const ctx = E.ctx('mask');
-  ctx.save();
-  if (op === 'clear') ctx.clearRect(0, 0, E.doc.w, E.doc.h);
-  else if (op === 'all') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, E.doc.w, E.doc.h); }
-  else if (op === 'invert') {
-    const inv = makeCanvas(E.doc.w, E.doc.h);
-    const ix = inv.getContext('2d');
-    ix.fillStyle = '#fff'; ix.fillRect(0, 0, E.doc.w, E.doc.h);
-    ix.globalCompositeOperation = 'destination-out'; ix.drawImage(E.doc.mask, 0, 0);
-    ctx.globalCompositeOperation = 'copy'; ctx.drawImage(inv, 0, 0);
-  }
-  ctx.restore();
-  commit('Mask: ' + op);
-  renderPanel(); renderBottom();
+function renderOptions() {
+  if (!optionsEl || !E.doc) return;
+  clear(optionsEl);
+  E.tool?.options?.(optionsEl);
+  optionsEl.classList.toggle('empty', !optionsEl.childElementCount);
 }
 
 // ------------------------------------------------------------------ build UI
 
 function build() {
   root = document.getElementById('editor');
+  clear(root);
   titleEl = h('span.title', 'Canvas');
   undoBtn = h('button.icon-btn', { title: 'Undo (Ctrl+Z)', on: { click: () => E.undo() } }, '↶');
   redoBtn = h('button.icon-btn', { title: 'Redo (Ctrl+Y)', on: { click: () => E.redo() } }, '↷');
+  posBtn = h('button.btn.small', { title: 'Show and move the character positions on the image', on: { click: () => toggleCharPos() } }, '👥 Positions');
   const top = h('div.ed-top',
-    h('button.btn.small', { title: 'Close the canvas (keeps nothing unless you used it)', on: { click: () => closeEditor() } }, '← Back'),
+    h('button.btn.small', { title: 'Leave the canvas', on: { click: () => closeEditor() } }, '← Back'),
+    h('button.icon-btn', { title: 'Show / hide the prompt panel', on: { click: () => { if (innerWidth <= 900) root.classList.toggle('prompt-open'); else root.classList.toggle('prompt-collapsed'); E.requestDraw(); } } }, '✎'),
     titleEl, undoBtn, redoBtn,
     h('button.icon-btn', { title: 'Fit to screen (Shift+F)', on: { click: () => E.fit() } }, '⤢'),
-    h('button.icon-btn', { title: '100%', on: { click: () => { const r = viewEl.getBoundingClientRect(); E.zoomAt(r.width / 2, r.height / 2, 1 / E.view.zoom); } } }, '1:1'),
+    h('button.icon-btn', { title: 'Zoom 100%', on: { click: () => { const r = viewEl.getBoundingClientRect(); E.zoomAt(r.width / 2, r.height / 2, 1 / E.view.zoom); } } }, '1:1'),
     h('span.grow'),
-    guides.buttons(),
-    posBtn = h('button.btn.small', { title: 'Show and move the character positions on the image', on: { click: () => toggleCharPos() } }, '👥 Positions'),
-    h('button.btn.small', { title: 'Extend the canvas to a NovelAI aspect ratio', on: { click: () => extendFromEditor() } }, '⤢ Extend'),
+    guides.buttons(), posBtn,
+    h('button.btn.small', { title: 'Extend the canvas to a NovelAI aspect ratio', on: { click: () => extendFromEditor() } }, '⤡ Extend'),
     h('button.btn.small', { title: 'Use as Image2Image base in the sidebar and close', on: { click: () => useAsBase() } }, '🖼️ Use as base'),
-    h('button.btn.small', { title: 'Save the current canvas to history', on: { click: () => saveToHistory() } }, '💾 Save'),
-    h('button.btn.small', { title: 'Download PNG', on: { click: async () => downloadBlob(await canvasToBlob(flatten()), 'canvas.png') } }, '⬇️'));
+    h('button.btn.small', { title: 'Save the flattened canvas to history', on: { click: () => saveToHistory() } }, '💾 Save'),
+    h('button.icon-btn', { title: 'Download PNG', on: { click: async () => downloadBlob(await canvasToBlob(flatten()), 'canvas.png') } }, '⬇️'));
 
-  railEl = h('div.ed-rail');
-  for (const t of TOOL_DEFS) {
+  ribbonEl = h('div.ed-ribbon');
+  for (const t of TOOLS) {
     E.tools[t.id] = t;
     t.init?.(E);
     if (t.hidden) continue;
-    railEl.append(h('button.icon-btn', { dataset: { tool: t.id }, title: `${t.label}${t.key ? ' (' + t.key + ')' : ''}`, on: { click: () => setTool(t.id) } }, t.icon));
-    if (t.sepAfter) railEl.append(h('hr'));
+    ribbonEl.append(h('button.rb-tool', { dataset: { tool: t.id }, title: `${t.label}${t.key ? ' (' + t.key + ')' : ''}`, on: { click: () => setTool(t.id) } },
+      h('span.rb-ic', t.icon), h('span.rb-lb', t.short || t.label)));
+    if (t.sepAfter) ribbonEl.append(h('span.rb-sep'));
   }
+  ribbonEl.append(h('span.grow'), colorButton());
+  optionsEl = h('div.ed-options');
 
   viewCv = h('canvas.view');
   vctx = viewCv.getContext('2d');
@@ -610,9 +653,12 @@ function build() {
   statusEl = h('div.ed-status');
   posBox = h('div.pos-box.hidden');
   viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, hudEl, statusEl, posBox);
-  panelEl = h('div.ed-panel');
-  bottomEl = h('div.ed-bottom');
-  root.append(top, railEl, viewEl, panelEl, bottomEl);
+  panelEl = h('div.ed-tool-panel');
+  layersEl = h('div.ed-layers');
+  const right = h('div.ed-right', panelEl, layersEl);
+  promptPanel = buildPromptPanel({ onGenerate: runGenerate, onPositions: () => toggleCharPos(true), getDoc: () => E.doc });
+  root.append(top, ribbonEl, optionsEl, promptPanel.el, viewEl, right);
+  buildLayersPanel(layersEl);
 
   viewCv.addEventListener('pointerdown', onPointerDown);
   viewCv.addEventListener('pointermove', onPointerMove);
@@ -621,124 +667,96 @@ function build() {
   viewCv.addEventListener('pointerleave', () => { E.tool?.onLeave?.(); E.requestDraw(); });
   viewCv.addEventListener('wheel', onWheel, { passive: false });
   viewCv.addEventListener('contextmenu', (e) => e.preventDefault());
-  viewCv.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); }); // middle-click paste blocker
+  viewCv.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('keyup', onKey, true);
   new ResizeObserver(() => E.requestDraw()).observe(viewEl);
-  // drop images into the canvas as floating objects
   viewEl.addEventListener('dragover', (e) => e.preventDefault());
   viewEl.addEventListener('drop', async (e) => {
     e.preventDefault();
     const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/'));
-    if (f) E.emit('placeCanvas', await blobToCanvas(f), 'Dropped image');
+    if (!f) return;
+    const p = E.toDoc(e);
+    E.addObjectLayer(await blobToCanvas(f), { name: f.name.replace(/\.[^.]+$/, '').slice(0, 30) || 'Dropped image', cx: p.x, cy: p.y });
   });
   built = true;
 }
 
-function renderBottom() {
-  clear(bottomEl);
-  const has = gen.maskHasContent(E.doc.mask);
-  const g = state.gen;
-  const genBtn = h('button.btn.primary', { title: 'Generate with the sidebar prompt (Ctrl+Enter)', on: { click: runGenerate } }, has ? '✨ Inpaint' : '✨ Img2Img');
-  bottomEl.append(
-    h('span.label', has ? 'Inpaint' : 'Img2Img'),
-    slider('Strength', 0.01, 0.99, 0.01, g.i2i.strength, (v) => { g.i2i.strength = v; setGen({ i2i: g.i2i }, 'self'); }),
-    has ? switchEl('Color correct', g.i2i.colorCorrect, (v) => { g.i2i.colorCorrect = v; setGen({ i2i: g.i2i }, 'self'); })
-      : slider('Noise', 0, 0.99, 0.01, g.i2i.noise, (v) => { g.i2i.noise = v; setGen({ i2i: g.i2i }, 'self'); }),
-    switchEl('Keep mask after inpaint', state.settings.keepMaskAfterInpaint, (v) => setSettings({ keepMaskAfterInpaint: v })),
-    h('span.grow'),
-    h('span.small.muted', 'Prompt, characters and model come from the sidebar.'),
-    genBtn,
-    gen.isRunning() ? h('button.btn', { on: { click: () => gen.cancel() } }, 'Cancel') : null);
-  genBtn.disabled = gen.isRunning();
-}
-E.renderBottom = renderBottom;
-
-// ------------------------------------------------------------------ flatten / generate / exit
-
-/** Image + visible objects (+ floating) as one canvas. */
-export function flatten({ withFloating = true } = {}) {
-  const c = cloneCanvas(E.doc.image);
-  const x = c.getContext('2d');
-  for (const o of E.doc.objects) drawObj(x, o);
-  if (withFloating && E.floating) drawObj(x, E.floating.obj);
-  return c;
-}
+// ------------------------------------------------------------------ generate / exit
 
 async function runGenerate() {
   if (gen.isRunning()) return;
-  if (E.floating) E.commitFloating();
-  if (E.doc.objects.some((o) => o.visible)) toast('Visible layer objects are included in the image sent to NovelAI.');
+  flushCoalesce();
+  E.tool?.beforeGenerate?.();
   const source = flatten();
   const mask = gen.maskHasContent(E.doc.mask) ? E.doc.mask : null;
-  renderBottom();
   const rec = await gen.generate({ canvas: source, mask, action: mask ? 'infill' : 'img2img', kind: mask ? 'infill' : 'img2img' });
-  renderBottom();
+  promptPanel.update();
   if (!rec) return;
   events.emit('show', rec);
-  // load the result as the new canvas; keep the previous version as the Recomposite snapshot
-  const prev = E.doc;
   const res = await blobToCanvas(rec.blob);
   setSnapshot(resizeCanvas(source, res.width, res.height), 'Before last generation');
-  const keepMask = state.settings.keepMaskAfterInpaint && mask;
-  E.doc = newDoc(res, keepMask ? resizeCanvas(prev.mask, res.width, res.height) : null);
-  E.doc.objects = prev.objects.filter(() => false); // objects were flattened into the request
-  E.pushDoc('Generation', prev);
+  if (res.width !== E.doc.w || res.height !== E.doc.h) {
+    const prev = E.doc;
+    E.doc = newDoc(res, null);
+    E.doc.layers[0].name = 'Result';
+    pushEntry({ kind: 'doc', before: prev, after: E.doc, label: 'Generation' });
+    E.fit();
+  } else {
+    // the result goes on top as its own layer; older layers stay underneath to compare or restore
+    const n = E.doc.layers.filter((l) => /^Result/.test(l.name)).length + 1;
+    const L = newRasterLayer(E.doc.w, E.doc.h, `Result ${n}`);
+    L.canvas.getContext('2d').drawImage(res, 0, 0);
+    E.layersChange('Generation', () => { E.doc.layers.push(L); E.doc.activeId = L.id; });
+    if (mask && !state.settings.keepMaskAfterInpaint) { const c = E.beginEdit('mask'); E.doc.mask.getContext('2d').clearRect(0, 0, E.doc.w, E.doc.h); c('Clear mask'); }
+  }
   E.sourceId = rec.id; E.meta = rec.meta;
-  E.maskChanged();
-  if (prev.w !== res.width || prev.h !== res.height) E.fit();
-  E.emit('doc');
-  renderPanel(); renderBottom();
-  toast('Result loaded. Recomposite can bring back parts of the previous version.', { kind: 'ok' });
+  E.maskChanged(); E.changed(); E.emit('doc'); E.emit('layers'); E.refreshPanel();
+  toast('Result added as a new layer on top. Hide it to compare, or use Recomposite to bring parts back.', { kind: 'ok', ms: 4500 });
 }
+E.generate = runGenerate;
 
 function useAsBase() {
-  if (E.floating) E.commitFloating();
   gen.setBase(flatten(), { mask: gen.maskHasContent(E.doc.mask) ? cloneCanvas(E.doc.mask) : null, sourceId: E.sourceId, meta: E.meta });
   closeEditor(true);
 }
 async function saveToHistory() {
-  if (E.floating) E.commitFloating();
   const rec = await gen.saveResult(await canvasToBlob(flatten()), { ...(E.meta || {}), kind: 'edit', sourceId: E.sourceId });
   E.sourceId = rec.id;
   toast('Saved to history.', { kind: 'ok' });
 }
-async function extendFromEditor() {
-  if (E.floating) E.commitFloating();
-  openExtend(flatten(), { sourceId: E.sourceId, meta: E.meta, fromEditor: true });
-}
+function extendFromEditor() { openExtend(flatten(), { sourceId: E.sourceId, meta: E.meta, fromEditor: true }); }
 
 export async function closeEditor(force = false) {
   if (!force && E.undoStack.length && !(await confirmDialog('Close the canvas? Unsaved changes are lost (use 💾 Save or 🖼️ Use as base to keep them).', 'Close'))) return;
-  if (E.floating) E.discardFloating();
+  flushCoalesce();
   E.tool?.deactivate?.();
+  if (E.charPos) toggleCharPos(false);
   root.hidden = true;
   events.emit('editor', false);
+  events.emit('gen', { reload: true, characters: 'reload' });
 }
 
-/** Open the editor with an image (canvas) and optional mask. */
 export function openEditor({ canvas, mask = null, sourceId = null, meta = null, title = 'Canvas' } = {}) {
   if (!canvas) return;
   if (!built) build();
   E.doc = newDoc(canvas, mask);
   E.undoStack = []; E.redoStack = [];
   E.sourceId = sourceId; E.meta = meta;
-  E.floating = null;
-  titleEl.textContent = title + ` · ${canvas.width}×${canvas.height}`;
+  titleEl.textContent = `${title} · ${canvas.width}×${canvas.height}`;
   root.hidden = false;
   events.emit('editor', true);
-  maskTint = null;
+  maskDisplay.invalidate();
   updateUndoButtons();
+  E.tool?.deactivate?.();
   E.tool = null;
-  setTool(state.ui.editorTool && E.tools[state.ui.editorTool] ? 'brush' : 'brush');
-  renderBottom();
+  setTool(mask ? 'mask' : 'brush');
+  promptPanel.open();
+  E.changed();
   requestAnimationFrame(() => { E.fit(); viewEl.focus(); });
-  E.emit('doc');
+  E.emit('doc'); E.emit('layers');
 }
 E.on('doc', () => { if (titleEl && E.doc) titleEl.textContent = `Canvas · ${E.doc.w}×${E.doc.h}`; });
-E.on('changed', () => { renderBottomSoon(); });
-let rbT = 0;
-function renderBottomSoon() { clearTimeout(rbT); rbT = setTimeout(() => { if (!root.hidden) renderBottom(); }, 200); }
-events.on('running', () => { if (built && !root.hidden) renderBottom(); });
+E.on('mask', () => promptPanel?.update());
 
-export { colorSection };
+export { maskOp };

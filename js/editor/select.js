@@ -1,15 +1,14 @@
-// Selections (rectangle, polygon, outline-aware magic wand, refine brush), cut / copy / paste,
-// floating objects and selection ⇄ inpaint mask. Port of NovelAI Creative Studio Core.
+// Selections (rectangle, polygon, outline-aware magic wand, refine brush), cut / copy to a new layer,
+// paste, and selection ⇄ inpaint mask. Port of NovelAI Creative Studio Core, adapted to layers.
 
 import { h, clamp, makeCanvas, toast, lsGet, lsSet, debounce, blobToCanvas } from '../util.js';
 import { slider, switchEl, seg } from '../ui/widgets.js';
-import { captureRect, clampRect, makeObj, drawObj, bakeObj, objBounds } from './editor.js';
-import { createTransformer, transformButtons } from './transform.js';
+import { clampRect } from './editor.js';
 import { saveStampFromCanvas } from './stamps.js';
 import { brushState } from './brush.js';
 
 let E = null;
-const cfg = Object.assign({ shape: 'rect', tolerance: 18, gap: 2, grow: 1, feather: 0, fillInside: true, brush: 24 }, lsGet('ndws.select.v1', {}));
+const cfg = Object.assign({ shape: 'rect', tolerance: 18, gap: 2, grow: 1, feather: 0, fillInside: true, brush: 24, sampleAll: true, copyMerged: false }, lsGet('ndws.select.v1', {}));
 const saveCfg = debounce(() => lsSet('ndws.select.v1', cfg), 200);
 
 // selection state
@@ -22,13 +21,14 @@ let overlay = null, overlayBounds = null, selCanvasCache = null;
 let drawing = null;        // in-progress rect/poly/brush/wand-drag
 let poly = null;           // [{x,y}] polygon points in progress
 let hover = null;
-let transformer = null;
 
 export function hasSelection() { return !!alpha && !!overlayBounds; }
 
 function ensureSrc() {
   if (src && src.w === E.doc.w && src.h === E.doc.h) return src;
-  const d = E.doc.image.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, E.doc.w, E.doc.h).data;
+  const L = E.active();
+  const from = cfg.sampleAll || !L || L.kind !== 'raster' ? E.composite() : L.canvas;
+  const d = from.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, E.doc.w, E.doc.h).data;
   src = { data: d, w: E.doc.w, h: E.doc.h };
   return src;
 }
@@ -210,48 +210,44 @@ function rasterFromPath(build) {
 }
 const modeFrom = (ev) => (ev?.shiftKey ? 'add' : ev?.altKey ? 'sub' : 'replace');
 
-// ------------------------------------------------------------------ cut / copy / floating
+// ------------------------------------------------------------------ cut / copy / paste
 
+function selRect() {
+  const f = cfg.feather * 2;
+  return clampRect(overlayBounds.x - f, overlayBounds.y - f, overlayBounds.w + f * 2, overlayBounds.h + f * 2);
+}
+/** Pixels under the selection: from the active layer, or from all visible layers ("copy merged"). */
 function extract(cut) {
   const sc = selectionCanvas();
   if (!sc || !overlayBounds) return null;
-  const f = cfg.feather * 2;
-  const r = clampRect(overlayBounds.x - f, overlayBounds.y - f, overlayBounds.w + f * 2, overlayBounds.h + f * 2);
+  const r = selRect();
+  let L = E.active();
+  if (cut || !cfg.copyMerged) L = E.rasterTarget();
+  const source = !cut && cfg.copyMerged ? E.composite() : L.canvas;
   const crop = makeCanvas(r.w, r.h), cx = crop.getContext('2d');
-  cx.drawImage(E.doc.image, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+  cx.drawImage(source, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
   cx.globalCompositeOperation = 'destination-in';
   cx.drawImage(sc, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
-  let cutEntry = null;
   if (cut) {
-    const commit = E.beginEdit('image', r);
-    const ix = E.ctx('image');
+    const commit = E.beginEdit(L.id, r);
+    const ix = L.canvas.getContext('2d');
     ix.save(); ix.globalCompositeOperation = 'destination-out'; ix.drawImage(sc, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h); ix.restore();
     commit('Cut');
-    cutEntry = E.undoStack[E.undoStack.length - 1];
     src = null;
   }
-  return { crop, r, cutEntry };
+  return { crop, r, layer: L };
 }
 
-function floatFrom(cut, toLayer = false) {
+/** Cut / copy the selection onto a new object layer right above, ready to move and transform. */
+function toLayer(cut) {
   const ex = extract(cut);
   if (!ex) { toast('Select something first.'); return; }
   clearSelection();
-  const obj = makeObj(ex.crop, ex.r.x + ex.r.w / 2, ex.r.y + ex.r.h / 2, { name: cut ? 'Cut' : 'Copy' });
-  if (toLayer) { E.emit('toLayer', obj); return; }
-  E.startFloating(obj, {
-    kind: cut ? 'cut' : 'copy', tool: 'select',
-    onDiscard: () => { if (ex.cutEntry && E.undoStack[E.undoStack.length - 1] === ex.cutEntry) { E.undo(); E.redoStack.pop(); } },
-  });
+  E.addObjectLayer(ex.crop, { name: cut ? 'Cut' : 'Copy', cx: ex.r.x + ex.r.w / 2, cy: ex.r.y + ex.r.h / 2, fit: false, scale: 1, label: cut ? 'Cut to layer' : 'Copy to layer' });
 }
 
 export function placeCanvas(canvas, name = 'Pasted') {
-  const vr = document.querySelector('.ed-view').getBoundingClientRect();
-  const c = E.toDoc({ clientX: vr.left + vr.width / 2, clientY: vr.top + vr.height / 2 });
-  const obj = makeObj(canvas, clamp(c.x, 0, E.doc.w), clamp(c.y, 0, E.doc.h), { name });
-  const k = Math.min(1, (E.doc.w * 0.9) / canvas.width, (E.doc.h * 0.9) / canvas.height);
-  obj.sx = obj.sy = k;
-  E.startFloating(obj, { kind: 'paste', tool: 'select' });
+  E.addObjectLayer(canvas, { name });
 }
 
 export async function pasteFromClipboard() {
@@ -278,21 +274,22 @@ async function copyToClipboard() {
 function fillSelection(target, erase) {
   const sc = selectionCanvas();
   if (!sc) return;
-  const r = clampRect(overlayBounds.x - cfg.feather * 2, overlayBounds.y - cfg.feather * 2, overlayBounds.w + cfg.feather * 4, overlayBounds.h + cfg.feather * 4);
-  const commit = E.beginEdit(target, r);
-  const ctx = E.ctx(target);
+  const r = selRect();
+  const L = target === 'mask' ? null : E.rasterTarget();
+  const commit = E.beginEdit(L ? L.id : 'mask', r);
+  const ctx = (L ? L.canvas : E.doc.mask).getContext('2d');
   ctx.save();
   if (erase) { ctx.globalCompositeOperation = 'destination-out'; ctx.drawImage(sc, 0, 0); }
   else {
     const t = makeCanvas(E.doc.w, E.doc.h), tx = t.getContext('2d');
     tx.drawImage(sc, 0, 0); tx.globalCompositeOperation = 'source-in';
-    tx.fillStyle = target === 'mask' ? '#fff' : brushState.fg; tx.fillRect(0, 0, t.width, t.height);
+    tx.fillStyle = L ? brushState.fg : '#fff'; tx.fillRect(0, 0, t.width, t.height);
+    if (L?.lockAlpha) ctx.globalCompositeOperation = 'source-atop';
     ctx.drawImage(t, 0, 0);
   }
   ctx.restore();
-  commit(target === 'mask' ? (erase ? 'Selection removed from mask' : 'Selection to mask') : erase ? 'Delete selection' : 'Fill selection');
-  if (target === 'image') src = null;
-  E.emit('changed');
+  commit(!L ? (erase ? 'Selection removed from mask' : 'Selection to mask') : erase ? 'Delete selection' : 'Fill selection');
+  src = null;
 }
 
 function maskToSelection() {
@@ -302,34 +299,32 @@ function maskToSelection() {
   ops = [];
   addOp({ type: 'raster', alpha: a, mode: 'replace' });
 }
+/** Select everything painted on the active layer (its alpha). */
+function layerToSelection() {
+  const L = E.active();
+  if (!L) return;
+  const c = makeCanvas(E.doc.w, E.doc.h);
+  E.drawLayer(c.getContext('2d'), { ...L, visible: true, opacity: 1 });
+  const d = c.getContext('2d').getImageData(0, 0, E.doc.w, E.doc.h).data;
+  const a = new Uint8Array(E.doc.w * E.doc.h);
+  for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3];
+  ops = [];
+  addOp({ type: 'raster', alpha: a, mode: 'replace' });
+}
 
 function invertSel() { if (!alpha) { W = E.doc.w; H = E.doc.h; alpha = new Uint8Array(W * H); ops = []; } addOp({ type: 'invert', mode: 'invert' }); }
+function selectAll() { ops = []; W = E.doc.w; H = E.doc.h; alpha = new Uint8Array(W * H).fill(255); ops.push({ type: 'raster', alpha: alpha.slice(), mode: 'replace' }); finish(); }
 
 // ------------------------------------------------------------------ HUD
 
 function updateHud() {
   if (!E || E.tool?.id !== 'select') return;
-  if (E.floating) {
-    const o = E.floating.obj;
-    const b = objBounds(o);
-    E.setHud([
-      ...transformButtons(E, o),
-      h('button.btn', { title: 'Bake a copy and keep the object floating', on: { click: () => bakeObj(o, 'Stamp copy') } }, '📌 Stamp copy'),
-      h('button.btn', { title: 'Keep it editable on the object layer', on: { click: () => { const f = E.floating; E.floating = null; E.emit('toLayer', f.obj); E.emit('floating'); } } }, '▤ To layer'),
-      h('button.btn', { title: 'Save to the Stamp Library', on: { click: () => saveStampFromCanvas(renderObj(o), o.name) } }, '💾 Stamp'),
-      h('button.btn.primary', { title: 'Commit (Enter)', on: { click: () => E.commitFloating() } }, '✓'),
-      h('button.btn', { title: 'Discard (Esc)', on: { click: () => E.discardFloating() } }, '✕'),
-    ], { x: b.x + b.w / 2, y: b.y + b.h });
-    return;
-  }
   if (hasSelection()) {
     const b = overlayBounds;
     E.setHud([
-      h('button.btn', { title: 'Cut into a floating object (Enter)', on: { click: () => floatFrom(true) } }, '✂️ Cut'),
-      h('button.btn', { title: 'Copy into a floating object', on: { click: () => floatFrom(false) } }, '📋 Copy'),
-      h('button.btn', { title: 'Cut onto the object layer', on: { click: () => floatFrom(true, true) } }, 'Cut→Layer'),
-      h('button.btn', { title: 'Copy onto the object layer', on: { click: () => floatFrom(false, true) } }, 'Copy→Layer'),
-      h('button.btn', { title: 'Add the selection to the inpaint mask', on: { click: () => fillSelection('mask', false) } }, '🎭 → Mask'),
+      h('button.btn', { title: 'Cut onto a new layer you can move and transform (Enter / Ctrl+X)', on: { click: () => toLayer(true) } }, '✂️ Cut to layer'),
+      h('button.btn', { title: 'Copy onto a new layer (Ctrl+J)', on: { click: () => toLayer(false) } }, '📋 Copy to layer'),
+      h('button.btn', { title: 'Add the selection to the inpaint mask', on: { click: () => fillSelection('mask', false) } }, '🎭 + Mask'),
       h('button.btn', { title: 'Remove the selection from the inpaint mask', on: { click: () => fillSelection('mask', true) } }, '🎭 −'),
       h('button.btn', { title: 'Save to the Stamp Library', on: { click: () => { const ex = extract(false); if (ex) saveStampFromCanvas(ex.crop); } } }, '💾 Stamp'),
       h('button.btn', { title: 'Invert (Ctrl+Shift+I)', on: { click: invertSel } }, '⇆'),
@@ -339,36 +334,27 @@ function updateHud() {
   }
   E.setHud(null);
 }
-function renderObj(o) {
-  const b = objBounds(o), c = makeCanvas(b.w, b.h), x = c.getContext('2d');
-  x.translate(-b.x, -b.y); drawObj(x, { ...o, opacity: 1 });
-  return c;
-}
 
 // ------------------------------------------------------------------ tool
 
+const SHAPES = [['rect', '▭', 'Rectangle (M)'], ['poly', '⬠', 'Polygon lasso'], ['wand', '🪄', 'Magic wand (W)'], ['brush', '🖌', 'Paint selection'], ['erase', '🧽', 'Erase selection']];
+
 export const selectTool = {
-  id: 'select', icon: '⬚', label: 'Select & Move', key: 'V/M/W', cursor: 'crosshair', keepsFloating: true, allowMouse: true,
-  help: 'Rect: drag. Polygon: click points, close on the first point / double-click / Enter, Backspace removes a point. Wand: click an outline, drag sideways to tune tolerance, Shift adds, Alt subtracts. Ctrl+C / Ctrl+X / Ctrl+V, Ctrl+D deselect, Ctrl+Shift+I invert.',
+  id: 'select', icon: '⬚', label: 'Select', short: 'Select', key: 'M', cursor: 'crosshair', allowMouse: true,
+  help: 'Rect: drag. Polygon: click points, close on the first point / double-click / Enter, Backspace removes a point. Wand: click an outline, drag sideways to tune tolerance. Shift adds, Alt subtracts. Ctrl+J copies to a new layer, Ctrl+X / Enter cuts to a new layer, Delete clears, Ctrl+D deselects, Ctrl+Shift+I inverts.',
   init(e) {
     E = e;
-    transformer = createTransformer(E, () => E.floating?.obj, () => updateHud());
-    E.on('floating', updateHud);
     E.on('changed', () => { src = null; });
     E.on('doc', () => { clearSelection(); src = null; });
     E.on('placeCanvas', (c, n) => placeCanvas(c, n));
     E.on('selectShape', (s) => { cfg.shape = s; saveCfg(); E.refreshPanel(); });
     E.hasSelection = hasSelection;
     E.selectionCanvas = selectionCanvas;
+    E.clearSelection = clearSelection;
   },
   activate() { updateHud(); },
   deactivate() { poly = null; drawing = null; },
   onDown(p, ev) {
-    if (E.floating) {
-      if (transformer.down(p)) return;
-      E.commitFloating();
-      return;
-    }
     const mode = modeFrom(ev);
     const ip = { x: clamp(Math.floor(p.x), 0, E.doc.w - 1), y: clamp(Math.floor(p.y), 0, E.doc.h - 1) };
     if (cfg.shape === 'rect') drawing = { type: 'rect', a: p, b: p, mode };
@@ -394,7 +380,6 @@ export const selectTool = {
   },
   onMove(p, ev) {
     hover = p;
-    if (E.floating) { transformer.move(p, E.keys); return; }
     if (!drawing) return;
     if (drawing.type === 'rect') drawing.b = p;
     else if (drawing.type === 'wandDrag') {
@@ -409,13 +394,8 @@ export const selectTool = {
       drawing.last = p;
     }
   },
-  onHover(p) {
-    hover = p;
-    if (E.floating) document.querySelector('.ed-view').style.cursor = transformer.cursorAt(p) || 'default';
-    else document.querySelector('.ed-view').style.cursor = 'crosshair';
-  },
+  onHover(p) { hover = p; },
   onUp() {
-    if (E.floating) { if (transformer.up()) updateHud(); return; }
     const d = drawing; drawing = null;
     if (!d) return;
     if (d.type === 'rect') {
@@ -434,7 +414,7 @@ export const selectTool = {
   onUndo() {
     // while a selection is being built, Ctrl+Z steps back through selection operations first
     if (poly) { poly.pts.pop(); if (!poly.pts.length) poly = null; E.requestDraw(); return true; }
-    if (!E.floating && ops.length) { ops.pop(); if (ops.length) replay(); else clearSelection(); return true; }
+    if (ops.length) { ops.pop(); if (ops.length) replay(); else clearSelection(); return true; }
     return false;
   },
   onKey(e) {
@@ -445,16 +425,12 @@ export const selectTool = {
     if (mod && k === 'd') { clearSelection(); return true; }
     if (mod && e.shiftKey && k === 'i') { invertSel(); return true; }
     if (mod && k === 'c' && hasSelection()) { copyToClipboard(); return true; }
-    if (mod && k === 'x' && hasSelection()) { floatFrom(true); return true; }
-    if (mod && k === 'a') { ops = []; W = E.doc.w; H = E.doc.h; alpha = new Uint8Array(W * H).fill(255); ops.push({ type: 'raster', alpha: alpha.slice(), mode: 'replace' }); finish(); return true; }
-    if (!mod && e.key === 'Enter' && hasSelection() && !E.floating) { floatFrom(true); return true; }
-    if (!mod && (e.key === 'Delete' || e.key === 'Backspace') && hasSelection() && !E.floating) { fillSelection('image', true); return true; }
-    if (!mod && e.key === 'Escape' && hasSelection() && !E.floating) { clearSelection(); return true; }
-    if (E.floating && e.key.startsWith('Arrow')) {
-      const s = e.shiftKey ? 10 : 1, o = E.floating.obj;
-      if (e.key === 'ArrowLeft') o.cx -= s; if (e.key === 'ArrowRight') o.cx += s; if (e.key === 'ArrowUp') o.cy -= s; if (e.key === 'ArrowDown') o.cy += s;
-      E.requestDraw(); return true;
-    }
+    if (mod && k === 'x' && hasSelection()) { toLayer(true); return true; }
+    if (mod && k === 'j' && hasSelection()) { toLayer(false); return true; }
+    if (mod && k === 'a') { selectAll(); return true; }
+    if (!mod && e.key === 'Enter' && hasSelection()) { toLayer(true); return true; }
+    if (!mod && (e.key === 'Delete' || e.key === 'Backspace') && hasSelection()) { fillSelection('image', true); return true; }
+    if (!mod && e.key === 'Escape' && hasSelection()) { clearSelection(); return true; }
     if (cfg.shape === 'brush' || cfg.shape === 'erase') {
       if (e.key === '[' || e.key === ']') { cfg.brush = clamp(cfg.brush + (e.key === ']' ? 4 : -4), 2, 400); saveCfg(); E.requestDraw(); return true; }
     }
@@ -475,38 +451,47 @@ export const selectTool = {
     }
     if (drawing?.type === 'brush') { ctx.globalAlpha = 0.4; ctx.drawImage(drawing.c, 0, 0); }
     ctx.restore();
-    if (E.floating) transformer.draw(ctx);
-    if (hover && (cfg.shape === 'brush' || cfg.shape === 'erase') && !E.floating) {
+    if (hover && (cfg.shape === 'brush' || cfg.shape === 'erase')) {
       ctx.save(); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 1.5 / z; ctx.beginPath(); ctx.arc(hover.x, hover.y, cfg.brush / 2, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
     }
   },
+  options(el) {
+    el.append(h('div.opt-group', SHAPES.map(([id, ic, title]) => h('button.opt-btn' + (cfg.shape === id ? '.on' : ''), { title, on: { click: () => { cfg.shape = id; poly = null; saveCfg(); E.refreshPanel(); } } }, ic))),
+      h('span.opt-sep'));
+    if (cfg.shape === 'wand') el.append(slider('Tolerance', 0, 100, 1, cfg.tolerance, (v) => { cfg.tolerance = v; saveCfg(); retuneLast({ tol: v }); }),
+      switchEl('Inside outlines', cfg.fillInside, (v) => { cfg.fillInside = v; saveCfg(); }));
+    if (cfg.shape === 'brush' || cfg.shape === 'erase') el.append(slider('Size', 2, 400, 1, cfg.brush, (v) => { cfg.brush = v; saveCfg(); }));
+    el.append(slider('Feather', 0, 30, 1, cfg.feather, (v) => { cfg.feather = v; selCanvasCache = null; saveCfg(); }),
+      h('span.small.muted', 'Shift adds · Alt subtracts'));
+  },
   panel(el) {
-    if (E.floating) {
-      const o = E.floating.obj;
-      el.append(h('div.card.col', h('div.label', 'Floating object'),
-        slider('Opacity', 0, 1, 0.01, o.opacity, (v) => { o.opacity = v; E.requestDraw(); }),
-        h('div.row.wrap', ...transformButtons(E, o, () => E.refreshPanel())),
-        h('p.small.muted', 'Drag inside to move, corners to scale, the pink dot to rotate (Shift snaps 15°). Arrow keys nudge. Enter commits, Esc discards.')));
-    }
-    el.append(h('div.label', 'Selection shape'),
-      seg([['rect', '▭ Rect'], ['poly', '⬠ Polygon'], ['wand', '🪄 Wand']], ['brush', 'erase'].includes(cfg.shape) ? '' : cfg.shape, (v) => { cfg.shape = v; poly = null; saveCfg(); E.refreshPanel(); }, '.block'),
-      h('div.row', seg([['brush', '🖌 Paint selection'], ['erase', '🧽 Erase selection']], ['brush', 'erase'].includes(cfg.shape) ? cfg.shape : '', (v) => { cfg.shape = v; saveCfg(); E.refreshPanel(); }, '.block')));
+    const has = hasSelection();
     if (cfg.shape === 'wand') {
       el.append(h('div.col',
         switchEl('Select inside outlines (line art)', cfg.fillInside, (v) => { cfg.fillInside = v; saveCfg(); }),
-        slider('Tolerance', 0, 100, 1, cfg.tolerance, (v) => { cfg.tolerance = v; saveCfg(); retuneLast({ tol: v }); }),
         slider('Gap close', 0, 12, 1, cfg.gap, (v) => { cfg.gap = v; saveCfg(); retuneLast({ gap: v }); }, { title: 'Bridge small breaks in the outline' }),
         slider('Grow', -8, 12, 1, cfg.grow, (v) => { cfg.grow = v; saveCfg(); retuneLast({ grow: v }); }),
+        switchEl('Sample all layers', cfg.sampleAll, (v) => { cfg.sampleAll = v; src = null; saveCfg(); }, 'Look at the visible image (on) or only the active layer (off)'),
         h('p.small.muted', 'Click an outline: selects the line and everything inside. Shift+click adds / Alt+click removes an enclosed area. Drag sideways right after clicking to tune tolerance.')));
     }
-    if (cfg.shape === 'brush' || cfg.shape === 'erase') el.append(slider('Brush size', 2, 400, 1, cfg.brush, (v) => { cfg.brush = v; saveCfg(); }));
-    el.append(slider('Feather', 0, 30, 1, cfg.feather, (v) => { cfg.feather = v; selCanvasCache = null; saveCfg(); }, { title: 'Soft edge for cut, copy, fill and → Mask' }),
-      h('div.row.wrap',
+    el.append(
+      h('div.label', 'Selection'),
+      h('div.btn-grid',
+        h('button.btn.small', { on: { click: selectAll } }, '▣ All'),
         h('button.btn.small', { on: { click: invertSel } }, '⇆ Invert'),
-        h('button.btn.small', { on: { click: clearSelection } }, '✕ Deselect'),
-        h('button.btn.small', { title: 'Turn the inpaint mask into a selection', on: { click: maskToSelection } }, '🎭 Mask → Selection'),
-        h('button.btn.small', { title: 'Fill the selection with the foreground colour', on: { click: () => fillSelection('image', false) } }, '🪣 Fill'),
-        h('button.btn.small', { title: 'Paste an image from the clipboard (Ctrl+V)', on: { click: pasteFromClipboard } }, '📥 Paste')));
+        h('button.btn.small', { disabled: !has, on: { click: clearSelection } }, '✕ Deselect'),
+        h('button.btn.small', { title: 'Select everything painted on the active layer', on: { click: layerToSelection } }, '🗂 From layer'),
+        h('button.btn.small', { title: 'Turn the inpaint mask into a selection', on: { click: maskToSelection } }, '🎭 From mask'),
+        h('button.btn.small', { title: 'Paste an image from the clipboard as a new layer (Ctrl+V)', on: { click: pasteFromClipboard } }, '📥 Paste')),
+      h('div.label', 'With the selection'),
+      h('div.btn-grid',
+        h('button.btn.small', { disabled: !has, on: { click: () => toLayer(true) } }, '✂️ Cut to layer'),
+        h('button.btn.small', { disabled: !has, on: { click: () => toLayer(false) } }, '📋 Copy to layer'),
+        h('button.btn.small', { disabled: !has, title: 'Fill with the foreground colour', on: { click: () => fillSelection('image', false) } }, '🪣 Fill'),
+        h('button.btn.small', { disabled: !has, title: 'Clear the pixels (Delete)', on: { click: () => fillSelection('image', true) } }, '⌫ Delete'),
+        h('button.btn.small', { disabled: !has, on: { click: () => fillSelection('mask', false) } }, '🎭 + Mask'),
+        h('button.btn.small', { disabled: !has, on: { click: () => fillSelection('mask', true) } }, '🎭 − Mask')),
+      switchEl('Copy merged (all visible layers)', cfg.copyMerged, (v) => { cfg.copyMerged = v; saveCfg(); }, 'Copy what you see instead of only the active layer'));
   },
 };
 

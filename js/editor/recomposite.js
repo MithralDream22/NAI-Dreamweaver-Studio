@@ -33,19 +33,20 @@ function masked() {
   x.globalCompositeOperation = 'destination-in'; x.drawImage(rmask, 0, 0);
   return c;
 }
+/** The restored parts go onto a new layer on top, so they can be faded, erased or merged later. */
 function apply() {
   if (!snap) return;
   fitSnap();
-  const commit = E.beginEdit('image');
-  E.ctx('image').drawImage(masked(), 0, 0);
-  commit('Recomposite');
+  const L = E.newRasterLayer(E.doc.w, E.doc.h, 'Restored');
+  L.canvas.getContext('2d').drawImage(masked(), 0, 0);
+  E.layersChange('Recomposite', () => { E.doc.layers.push(L); E.doc.activeId = L.id; });
   rmask = makeCanvas(E.doc.w, E.doc.h); strokes = [];
-  E.emit('changed'); E.refreshPanel();
-  toast('Restored. Ctrl+Z undoes it.', { kind: 'ok' });
+  E.refreshPanel();
+  toast('Restored onto a new layer “Restored”. Ctrl+Z undoes it.', { kind: 'ok' });
 }
 
 export const recompTool = {
-  id: 'recomp', icon: '♻️', label: 'Recomposite', key: 'R', cursor: 'none', allowMouse: true, sepAfter: true,
+  id: 'recomp', icon: '♻️', label: 'Recomposite', short: 'Restore', key: 'R', cursor: 'none', allowMouse: true,
   help: 'Paint where the snapshot should come back. X toggles paint / erase, [ ] size, Backspace undoes a stroke, Enter applies.',
   init(e) { E = e; },
   activate() { if (snap) fitSnap(); },
@@ -74,7 +75,7 @@ export const recompTool = {
     if (e.key === 'Enter') { apply(); return true; }
     return false;
   },
-  drawAboveImage(ctx) {
+  drawOverlay(ctx) {
     if (!snap || !rmask) return;
     if (cfg.view === 'peek') { ctx.drawImage(snap, 0, 0); return; }
     if (cfg.view === 'result') ctx.drawImage(masked(), 0, 0);
@@ -82,28 +83,34 @@ export const recompTool = {
   },
   drawScreen(ctx) {
     if (!hover) return;
-    const s = E.toScreen(hover.x, hover.y), r = document.querySelector('.ed-view canvas.view').getBoundingClientRect();
+    const s = E.toScreen(hover.x, hover.y), r = E.viewRect();
     ctx.save(); ctx.beginPath(); ctx.arc(s.x - r.left, s.y - r.top, (cfg.size * E.view.zoom) / 2, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2.5; ctx.stroke(); ctx.strokeStyle = cfg.erase ? '#fff' : '#ff6bff'; ctx.lineWidth = 1.2; ctx.stroke(); ctx.restore();
+  },
+  options(el) {
+    el.append(seg([['paint', '🖌 Restore'], ['erase', '🧽 Erase']], cfg.erase ? 'erase' : 'paint', (v) => { cfg.erase = v === 'erase'; save(); }),
+      h('kbd', { title: 'Switch restore / erase' }, 'X'),
+      slider('Size', 2, 400, 1, cfg.size, (v) => { cfg.size = v; save(); }),
+      slider('Softness', 0, 1, 0.05, cfg.softness, (v) => { cfg.softness = v; save(); }),
+      h('span.opt-sep'),
+      seg([['result', 'Result'], ['tint', 'Tint'], ['peek', '👁 Peek']], cfg.view, (v) => { cfg.view = v; save(); E.requestDraw(); }),
+      h('button.btn.small.primary', { disabled: !snap, on: { click: apply } }, '✓ Apply'));
   },
   panel(el) {
     el.append(h('div.card.col', h('div.label', '1 · Snapshot'),
       snap ? h('div.small', `Snapshot: ${snapLabel || 'taken'} (${snap.width}×${snap.height})`) : h('div.small.muted', 'No snapshot yet.'),
       h('div.row.wrap',
-        h('button.btn.small', { on: { click: () => { setSnapshot(cloneCanvas(E.doc.image), 'Manual snapshot'); fitSnap(); E.refreshPanel(); toast('Snapshot taken.', { kind: 'ok' }); } } }, '📷 Snapshot current'),
+        h('button.btn.small', { on: { click: () => { setSnapshot(E.flatten(), 'Manual snapshot'); fitSnap(); E.refreshPanel(); toast('Snapshot taken.', { kind: 'ok' }); } } }, '📷 Snapshot current'),
         h('button.btn.small', { on: { click: async () => { const [f] = await pickFiles(); if (f) { setSnapshot(await blobToCanvas(f), f.name); fitSnap(); E.refreshPanel(); } } } }, '📂 Load image'),
         snap ? h('button.btn.small', { on: { click: async () => downloadBlob(await canvasToBlob(snap), 'snapshot.png') } }, '💾') : null)),
     h('div.card.col', h('div.label', '2 · Paint what to restore'),
-      seg([['paint', '🖌 Paint'], ['erase', '🧽 Erase']], cfg.erase ? 'erase' : 'paint', (v) => { cfg.erase = v === 'erase'; save(); }, '.block'),
-      slider('Size', 2, 400, 1, cfg.size, (v) => { cfg.size = v; save(); }),
-      slider('Softness', 0, 1, 0.05, cfg.softness, (v) => { cfg.softness = v; save(); }),
       slider('Strength', 0.05, 1, 0.05, cfg.strength, (v) => { cfg.strength = v; save(); }),
       h('div.row.wrap',
         h('button.btn.small', { on: { click: () => this.onUndo() } }, '↶ Undo'),
         h('button.btn.small', { on: { click: () => { if (!snap) return; fitSnap(); strokes.push(cloneCanvas(rmask)); const x = rmask.getContext('2d'); const inv = makeCanvas(rmask.width, rmask.height), ix = inv.getContext('2d'); ix.fillStyle = '#fff'; ix.fillRect(0, 0, inv.width, inv.height); ix.globalCompositeOperation = 'destination-out'; ix.drawImage(rmask, 0, 0); x.globalCompositeOperation = 'copy'; x.drawImage(inv, 0, 0); x.globalCompositeOperation = 'source-over'; E.requestDraw(); } } }, '⇆ Invert'),
         h('button.btn.small', { on: { click: () => { if (!snap) return; fitSnap(); strokes.push(cloneCanvas(rmask)); const x = rmask.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, rmask.width, rmask.height); E.requestDraw(); } } }, '■ All'),
         h('button.btn.small', { on: { click: () => { if (!rmask) return; strokes.push(cloneCanvas(rmask)); rmask.getContext('2d').clearRect(0, 0, rmask.width, rmask.height); E.requestDraw(); } } }, '✕ Clear')),
-      h('div.row', h('span.small.muted', 'View'), seg([['result', 'Result'], ['tint', 'Tint'], ['peek', '👁 Peek']], cfg.view, (v) => { cfg.view = v; save(); E.requestDraw(); }))),
-    h('button.btn.primary', { disabled: !snap, on: { click: apply } }, '✓ Apply to canvas (Enter)'));
+      h('p.small.muted', 'After every generation in the canvas, the version before it becomes the snapshot automatically.')),
+    h('button.btn.primary', { disabled: !snap, on: { click: apply } }, '✓ Apply as new layer (Enter)'));
   },
 };

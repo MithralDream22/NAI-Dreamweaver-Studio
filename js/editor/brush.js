@@ -1,7 +1,8 @@
-// Brushworks — pressure-sensitive paint engine (port of the Brushworks userscript), extended so the
-// same brush paints either the image or the inpaint mask (Q toggles), or both at once ("Also mask").
+// Brushworks — pressure-sensitive paint engine (port of the Brushworks userscript). Paints on the active
+// pixel layer (respecting its alpha lock); optionally adds each stroke to the inpaint mask as well.
+// The inpaint mask has its own simpler tool (mask.js).
 
-import { h, clear, clamp, makeCanvas, hexToRgb, rgbToHex, rgbToHsv, hsvToRgb, lsGet, lsSet, debounce } from '../util.js';
+import { h, clear, toast, clamp, makeCanvas, hexToRgb, rgbToHex, rgbToHsv, hsvToRgb, lsGet, lsSet, debounce, popover } from '../util.js';
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
 import { captureRect, clampRect } from './editor.js';
 
@@ -21,20 +22,20 @@ export const brushState = {
   active: 'taper', lastBrush: 'taper', fg: '#000000', bg: '#ffffff',
   recent: ['#000000', '#ffffff', '#ff4081', '#00e5ff', '#ffeb3b', '#3ddc84'],
   palette: ['#000000', '#ffffff', '#f5c6a5', '#8d5524', '#ff4081', '#7c4dff', '#2196f3', '#4caf50', '#ffeb3b', '#ff9800', '#9e9e9e', '#e91e63'],
-  target: 'image', autoMask: false, presets: JSON.parse(JSON.stringify(DEFAULT_PRESETS)), more: false, pickerOpen: true,
+  autoMask: false, sampleAll: true, presets: JSON.parse(JSON.stringify(DEFAULT_PRESETS)), more: false, pickerOpen: true,
 };
 (() => {
   const s = lsGet(KEY, null);
   if (!s) return;
-  for (const k of ['active', 'lastBrush', 'fg', 'bg', 'recent', 'palette', 'autoMask', 'more', 'pickerOpen']) if (k in s) brushState[k] = s[k];
+  for (const k of ['active', 'lastBrush', 'fg', 'bg', 'recent', 'palette', 'autoMask', 'sampleAll', 'more', 'pickerOpen']) if (k in s) brushState[k] = s[k];
   if (s.presets) for (const id of ORDER) if (s.presets[id]) brushState.presets[id] = { ...DEFAULT_PRESETS[id], ...s.presets[id] };
 })();
-const save = debounce(() => lsSet(KEY, { ...brushState, target: undefined }), 200);
+const save = debounce(() => lsSet(KEY, brushState), 200);
 const preset = () => brushState.presets[brushState.active] || brushState.presets.taper;
 
 let E = null;
 // stroke state
-let stroke = null;   // { canvas, ctx, bounds, smooth, last, dist, preset, eraseByPen, before?, sprite }
+let stroke = null;   // { layer, canvas, ctx, bounds, smooth, dist, preset, eraseByPen, before?, sprite }
 let lastDrawn = null, hover = null, scratch = null, smudgeCarry = null;
 
 function getScratch() {
@@ -50,11 +51,12 @@ export function setFg(hex) {
 }
 
 function strokeColor(p, eraseByPen) {
-  if (brushState.target === 'mask') return '#ffffff';
   if (p.kind === 'eraser' || eraseByPen) return p.eraseMode === 'bg' ? brushState.bg : '#ffffff';
   return brushState.fg;
 }
-const isAlphaErase = (p, byPen) => (p.kind === 'eraser' || byPen) && (brushState.target === 'mask' || p.eraseMode !== 'bg');
+const isAlphaErase = (p, byPen) => (p.kind === 'eraser' || byPen) && p.eraseMode !== 'bg';
+/** Where colour / fill samples come from: all visible layers or only the active one. */
+const sampleCanvas = () => (brushState.sampleAll ? E.composite() : (E.active()?.kind === 'raster' ? E.active().canvas : E.composite()));
 
 function makeSprite(color, hardness, size) {
   const d = Math.max(2, Math.ceil(size));
@@ -98,7 +100,7 @@ function smudgeDab(x, y, pressure) {
   if (d < 2) return;
   const sx = Math.round(x - r), sy = Math.round(y - r);
   grow(stroke.bounds, x, y, r);
-  const img = E.doc.image, ictx = E.ctx('image');
+  const img = stroke.layer.canvas, ictx = img.getContext('2d');
   if (!smudgeCarry || smudgeCarry.width !== d) {
     smudgeCarry = makeCanvas(d, d);
     smudgeCarry.getContext('2d').drawImage(img, sx, sy, d, d, 0, 0, d, d);
@@ -119,12 +121,14 @@ function smudgeDab(x, y, pressure) {
 
 function beginStroke(pos, pressure, eraseByPen) {
   const p = preset();
-  const smudge = p.kind === 'smudge' && brushState.target === 'image';
+  const smudge = p.kind === 'smudge';
+  const layer = E.rasterTarget();
+  if (!layer.visible) { toast('The active layer is hidden.', { ms: 1800 }); return; }
   const c = getStrokeCanvas();
   stroke = {
-    canvas: c, ctx: c.getContext('2d'), bounds: {}, smooth: { ...pos }, dist: 0, preset: p, eraseByPen, smudge,
+    layer, canvas: c, ctx: c.getContext('2d'), bounds: {}, smooth: { ...pos }, dist: 0, preset: p, eraseByPen, smudge,
     sprite: makeSprite(strokeColor(p, eraseByPen), p.hardness ?? 0.9, Math.max(4, p.size * 1.02)),
-    before: smudge ? captureRect(E.doc.image, 0, 0, E.doc.w, E.doc.h) : null,
+    before: smudge ? captureRect(layer.canvas, 0, 0, E.doc.w, E.doc.h) : null,
   };
   stroke.ctx.clearRect(0, 0, c.width, c.height);
   smudgeCarry = null;
@@ -161,6 +165,25 @@ function continueStroke(pos, pressure) {
   lastDrawn = { x: nx, y: ny };
 }
 
+/** Composite the stroke canvas onto a layer canvas (ctx) the way the finished stroke will look. */
+function applyStroke(ctx, s, r, layer) {
+  const p = s.preset;
+  ctx.save();
+  ctx.globalAlpha = p.opacity ?? 1;
+  const erase = isAlphaErase(p, s.eraseByPen);
+  if (erase) ctx.globalCompositeOperation = layer.lockAlpha ? 'source-atop' : 'destination-out';
+  else if (layer.lockAlpha) ctx.globalCompositeOperation = 'source-atop';
+  else ctx.globalCompositeOperation = p.kind === 'eraser' || s.eraseByPen ? 'source-over' : (p.blend || 'source-over');
+  if (erase && layer.lockAlpha) {
+    // erasing on an alpha-locked layer paints the background colour instead
+    const t = makeCanvas(r.w, r.h), tx = t.getContext('2d');
+    tx.drawImage(s.canvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    tx.globalCompositeOperation = 'source-in'; tx.fillStyle = brushState.bg; tx.fillRect(0, 0, r.w, r.h);
+    ctx.drawImage(t, r.x, r.y);
+  } else ctx.drawImage(s.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+  ctx.restore();
+}
+
 function endStroke() {
   const s = stroke;
   stroke = null;
@@ -168,44 +191,32 @@ function endStroke() {
   const r = clampRect(s.bounds.minX, s.bounds.minY, s.bounds.maxX - s.bounds.minX, s.bounds.maxY - s.bounds.minY);
   if (!r) return;
   const p = s.preset;
-  if (s.smudge) { E.pushRect('image', r, captureRect(s.before, r.x, r.y, r.w, r.h), 'Smudge'); return; }
-  const target = brushState.target;
-  const alphaErase = isAlphaErase(p, s.eraseByPen);
-  const apply = (tgt, erase) => {
-    const ctx = E.ctx(tgt);
-    ctx.save();
-    ctx.globalAlpha = p.opacity ?? 1;
-    ctx.globalCompositeOperation = erase ? 'destination-out' : (tgt === 'mask' || p.kind === 'eraser' || s.eraseByPen ? 'source-over' : (p.blend || 'source-over'));
-    ctx.drawImage(s.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-    ctx.restore();
-  };
-  const alsoMask = target === 'image' && brushState.autoMask && !(p.kind === 'eraser' || s.eraseByPen);
-  const bImg = captureRect(E.doc[target], r.x, r.y, r.w, r.h);
-  const bMask = alsoMask ? captureRect(E.doc.mask, r.x, r.y, r.w, r.h) : null;
-  apply(target, alphaErase);
+  const L = s.layer;
+  if (s.smudge) { E.pushRect(L.id, r, captureRect(s.before, r.x, r.y, r.w, r.h), 'Smudge'); return; }
+  const alsoMask = brushState.autoMask && !(p.kind === 'eraser' || s.eraseByPen);
+  const bImg = captureRect(L.canvas, r.x, r.y, r.w, r.h);
+  applyStroke(L.canvas.getContext('2d'), s, r, L);
   if (alsoMask) {
-    // the stroke shape (in white) also goes into the mask
+    const bMask = captureRect(E.doc.mask, r.x, r.y, r.w, r.h);
     const white = makeCanvas(r.w, r.h), wx = white.getContext('2d');
     wx.drawImage(s.canvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
     wx.globalCompositeOperation = 'source-in'; wx.fillStyle = '#fff'; wx.fillRect(0, 0, r.w, r.h);
-    E.ctx('mask').drawImage(white, r.x, r.y);
-    const aImg = captureRect(E.doc.image, r.x, r.y, r.w, r.h), aMask = captureRect(E.doc.mask, r.x, r.y, r.w, r.h);
-    const put = (tgt, c) => { const x = E.ctx(tgt); x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(c, r.x, r.y); x.restore(); };
-    E.pushCustom(() => { put('image', bImg); put('mask', bMask); E.maskChanged(); }, () => { put('image', aImg); put('mask', aMask); E.maskChanged(); }, 'Paint + mask');
-    E.maskChanged();
-  } else {
-    E.pushRect(target, r, bImg, target === 'mask' ? 'Mask stroke' : p.name);
-    if (target === 'mask') E.maskChanged();
-  }
+    E.doc.mask.getContext('2d').drawImage(white, r.x, r.y);
+    const aImg = captureRect(L.canvas, r.x, r.y, r.w, r.h), aMask = captureRect(E.doc.mask, r.x, r.y, r.w, r.h);
+    const put = (cv, c) => { const x = cv.getContext('2d'); x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(c, r.x, r.y); x.restore(); };
+    const lid = L.id;
+    E.pushCustom(() => { const l = E.layer(lid); if (l) put(l.canvas, bImg); put(E.doc.mask, bMask); E.changed(); E.maskChanged(); },
+      () => { const l = E.layer(lid); if (l) put(l.canvas, aImg); put(E.doc.mask, aMask); E.changed(); E.maskChanged(); }, 'Paint + mask');
+    E.changed(); E.maskChanged(); E.emit('pixels', L.id);
+  } else E.pushRect(L.id, r, bImg, p.name);
   s.ctx.clearRect(0, 0, s.canvas.width, s.canvas.height);
-  E.emit('changed');
 }
 
 // ------------------------------------------------------------------ fill / picker
 
 function pickColor(pt) {
   const x = clamp(Math.round(pt.x), 0, E.doc.w - 1), y = clamp(Math.round(pt.y), 0, E.doc.h - 1);
-  const d = E.doc.image.getContext('2d', { willReadFrequently: true }).getImageData(x, y, 1, 1).data;
+  const d = sampleCanvas().getContext('2d', { willReadFrequently: true }).getImageData(x, y, 1, 1).data;
   if (d[3] < 5) return;
   setFg(rgbToHex(d[0], d[1], d[2]));
 }
@@ -214,7 +225,7 @@ function floodFill(pt) {
   const p = preset();
   const W = E.doc.w, H = E.doc.h;
   const sx = clamp(Math.round(pt.x), 0, W - 1), sy = clamp(Math.round(pt.y), 0, H - 1);
-  const data = E.doc.image.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const data = sampleCanvas().getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
   const i0 = (sy * W + sx) * 4;
   const tr = data[i0], tg = data[i0 + 1], tb = data[i0 + 2], ta = data[i0 + 3];
   const tol = p.tolerance ?? 26, tolSq = tol * tol * 3;
@@ -250,30 +261,29 @@ function floodFill(pt) {
   }
   minX = Math.max(0, minX - g); minY = Math.max(0, minY - g); maxX = Math.min(W - 1, maxX + g); maxY = Math.min(H - 1, maxY + g);
   const rw = maxX - minX + 1, rh = maxY - minY + 1;
-  const target = brushState.target;
   const out = makeCanvas(rw, rh), ox = out.getContext('2d');
   const img = ox.createImageData(rw, rh);
-  const { r: fr, g: fg, b: fb } = target === 'mask' ? { r: 255, g: 255, b: 255 } : hexToRgb(brushState.fg);
+  const { r: fr, g: fg, b: fb } = hexToRgb(brushState.fg);
   for (let y = 0; y < rh; y++) for (let x = 0; x < rw; x++) {
     if (!mask[(y + minY) * W + x + minX]) continue;
     const i = (y * rw + x) * 4;
     img.data[i] = fr; img.data[i + 1] = fg; img.data[i + 2] = fb; img.data[i + 3] = 255;
   }
   ox.putImageData(img, 0, 0);
-  const commit = E.beginEdit(target, { x: minX, y: minY, w: rw, h: rh });
-  const ctx = E.ctx(target);
-  ctx.save(); ctx.globalAlpha = p.opacity ?? 1; ctx.drawImage(out, minX, minY); ctx.restore();
-  commit(target === 'mask' ? 'Mask fill' : 'Fill');
-  E.emit('changed');
+  const L = E.rasterTarget();
+  const commit = E.beginEdit(L.id, { x: minX, y: minY, w: rw, h: rh });
+  const ctx = L.canvas.getContext('2d');
+  ctx.save(); ctx.globalAlpha = p.opacity ?? 1; if (L.lockAlpha) ctx.globalCompositeOperation = 'source-atop'; ctx.drawImage(out, minX, minY); ctx.restore();
+  commit('Fill');
 }
 
 // ------------------------------------------------------------------ tool definition
 
+let previewCv = null;
 export const brushTool = {
-  id: 'brush', icon: '🖌️', label: 'Brush', key: 'B', cursor: 'none', sepAfter: true, allowMouse: false,
-  help: 'Pen pressure, pen eraser end, Shift+click for straight lines, Alt to pick a colour, [ ] size, 1–7 presets, X swap colours, D reset colours, Q paint image / mask.',
+  id: 'brush', icon: '🖌️', label: 'Brush', short: 'Brush', key: 'B', cursor: 'none', allowMouse: false,
+  help: 'Paints on the active layer. Pen pressure, pen eraser end, Shift+click for straight lines, Alt to pick a colour, [ ] size, 1–7 presets, E eraser, G fill, I eyedropper, X swap colours, D reset colours.',
   init(e) { E = e; },
-  activate() {},
   onDown(pos, ev, pressure) {
     const p = preset();
     if (E.keys.alt || p.kind === 'picker') { pickColor(pos); E.refreshPanel(); return; }
@@ -285,39 +295,34 @@ export const brushTool = {
   onHover(pos) { hover = pos; },
   onLeave() { hover = null; },
   onUp() { endStroke(); },
-  onCancel() { if (stroke?.smudge && stroke.before) { const x = E.ctx('image'); x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(stroke.before, 0, 0); x.restore(); } stroke = null; strokeCanvas?.getContext('2d').clearRect(0, 0, strokeCanvas.width, strokeCanvas.height); },
-  previewImage() {
-    if (!stroke || stroke.smudge || brushState.target !== 'image' || !isAlphaErase(stroke.preset, stroke.eraseByPen)) return null;
-    const s = getScratch(), x = s.getContext('2d');
-    x.globalCompositeOperation = 'copy'; x.globalAlpha = 1; x.drawImage(E.doc.image, 0, 0);
-    x.globalCompositeOperation = 'destination-out'; x.globalAlpha = stroke.preset.opacity ?? 1; x.drawImage(stroke.canvas, 0, 0);
-    x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1;
-    return s;
+  onCancel() {
+    if (stroke?.smudge && stroke.before) { const x = stroke.layer.canvas.getContext('2d'); x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(stroke.before, 0, 0); x.restore(); }
+    stroke = null; strokeCanvas?.getContext('2d').clearRect(0, 0, strokeCanvas.width, strokeCanvas.height);
   },
-  drawAboveImage(ctx) {
-    if (!stroke || stroke.smudge || brushState.target !== 'image' || isAlphaErase(stroke.preset, stroke.eraseByPen)) return;
-    ctx.save();
-    ctx.globalAlpha = stroke.preset.opacity ?? 1;
-    if (stroke.preset.kind !== 'eraser' && !stroke.eraseByPen) ctx.globalCompositeOperation = stroke.preset.blend || 'source-over';
-    ctx.drawImage(stroke.canvas, 0, 0);
-    ctx.restore();
+  /** Live preview: the active layer with the unfinished stroke applied (opacity, blend, erase, alpha lock). */
+  previewLayer(L) {
+    if (!stroke || stroke.smudge || stroke.layer !== L || !stroke.bounds.set) return null;
+    if (!previewCv || previewCv.width !== E.doc.w || previewCv.height !== E.doc.h) previewCv = makeCanvas(E.doc.w, E.doc.h);
+    const x = previewCv.getContext('2d');
+    x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(L.canvas, 0, 0); x.restore();
+    const b = stroke.bounds;
+    const r = clampRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+    if (r) applyStroke(x, stroke, r, L);
+    return previewCv;
   },
   previewMask() {
-    const auto = stroke && brushState.target === 'image' && brushState.autoMask && !(stroke.preset.kind === 'eraser' || stroke.eraseByPen);
-    if (!stroke || stroke.smudge || (brushState.target !== 'mask' && !auto)) return null;
+    if (!stroke || stroke.smudge || !brushState.autoMask || stroke.preset.kind === 'eraser' || stroke.eraseByPen) return null;
     const s = getScratch(), x = s.getContext('2d');
     x.globalCompositeOperation = 'copy'; x.globalAlpha = 1; x.drawImage(E.doc.mask, 0, 0);
-    x.globalCompositeOperation = isAlphaErase(stroke.preset, stroke.eraseByPen) && !auto ? 'destination-out' : 'source-over';
-    x.globalAlpha = auto ? 1 : (stroke.preset.opacity ?? 1);
-    x.drawImage(stroke.canvas, 0, 0);
-    x.globalCompositeOperation = 'source-in'; x.globalAlpha = 1; x.fillStyle = E.maskView.color; x.fillRect(0, 0, s.width, s.height);
     x.globalCompositeOperation = 'source-over';
+    const t = getStrokeCanvas();
+    x.drawImage(t, 0, 0);
     return s;
   },
   drawScreen(ctx) {
     if (!hover) return;
     const p = preset();
-    const s = E.toScreen(hover.x, hover.y), r = viewRect();
+    const s = E.toScreen(hover.x, hover.y), r = E.viewRect();
     const cx = s.x - r.left, cy = s.y - r.top;
     ctx.save();
     if (p.kind === 'fill' || p.kind === 'picker' || E.keys.alt) {
@@ -326,18 +331,18 @@ export const brushTool = {
       const rad = Math.max(1.5, (p.size * E.view.zoom) / 2);
       ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2.5; ctx.stroke();
-      ctx.strokeStyle = brushState.target === 'mask' ? E.maskView.color : '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
     }
     ctx.restore();
   },
-  statusText() { return brushState.target === 'mask' ? 'painting MASK (Q)' : (brushState.autoMask ? 'painting image + mask' : 'painting image (Q = mask)'); },
+  statusText() { const L = E.active(); return (L?.lockAlpha ? '🔒 alpha locked · ' : '') + (brushState.autoMask ? 'painting + masking' : preset().name); },
   onKey(e) {
     const k = e.key;
     if (/^[1-7]$/.test(k)) { selectPreset(ORDER[+k - 1]); return true; }
     if (k === '[' || k === ']') { stepSize(k === ']' ? 1 : -1); return true; }
     const l = k.toLowerCase();
-    if (l === 'x') { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); E.refreshPanel(); return true; }
-    if (l === 'd') { brushState.fg = '#000000'; brushState.bg = '#ffffff'; save(); E.refreshPanel(); return true; }
+    if (l === 'x') { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); E.refreshPanel(); E.emit('color'); return true; }
+    if (l === 'd') { brushState.fg = '#000000'; brushState.bg = '#ffffff'; save(); E.refreshPanel(); E.emit('color'); return true; }
     if (l === 'e') { selectPreset('eraser'); return true; }
     if (l === 'g') { selectPreset('fill'); return true; }
     if (l === 'i') { selectPreset('picker'); return true; }
@@ -346,10 +351,10 @@ export const brushTool = {
     return false;
   },
   onKeyUp() { E.requestDraw(); },
+  options(el) { buildOptions(el); },
   panel(el) { buildPanel(el); },
 };
 
-function viewRect() { return document.querySelector('.ed-view canvas.view').getBoundingClientRect(); }
 function cross(ctx, x, y) { ctx.beginPath(); ctx.moveTo(x - 8, y); ctx.lineTo(x + 8, y); ctx.moveTo(x, y - 8); ctx.lineTo(x, y + 8); ctx.stroke(); }
 
 function selectPreset(id) {
@@ -368,28 +373,47 @@ function stepSize(dir) {
   save(); E.refreshPanel(); E.requestDraw();
 }
 
+/** Size slider on a square-root scale (fine control for small brushes). */
+function sizeSlider(p, compact = false) {
+  const max = sizeMax(p);
+  const toS = (s) => Math.round(Math.sqrt(Math.max(0, (s - 1) / (max - 1))) * 1000);
+  const fromS = (v) => Math.max(1, Math.round(1 + (max - 1) * (v / 1000) ** 2));
+  const num = h('input.field.num', { type: 'number', min: 1, max, value: p.size });
+  const rng = h('input', { type: 'range', min: 0, max: 1000, value: toS(p.size) });
+  rng.addEventListener('input', () => { p.size = fromS(+rng.value); num.value = p.size; save(); E.requestDraw(); });
+  num.addEventListener('change', () => { p.size = clamp(+num.value || 1, 1, max); rng.value = toS(p.size); save(); });
+  return h('div.slider' + (compact ? '.compact' : ''), { title: 'Brush size ([ and ])' }, h('span.lbl', 'Size'), rng, num);
+}
+
+/** Options bar: preset strip and the settings used every few seconds. */
+function buildOptions(el) {
+  const p = preset();
+  const strip = h('div.opt-group');
+  ORDER.forEach((id, i) => {
+    const q = brushState.presets[id];
+    strip.append(h('button.opt-btn' + (id === brushState.active ? '.on' : ''), { title: `${q.name} (${i + 1})`, on: { click: () => selectPreset(id) } }, q.icon));
+  });
+  el.append(strip, h('span.opt-sep'), h('b.opt-title', p.name));
+  if (p.size != null) el.append(sizeSlider(p, true));
+  if (p.opacity != null) el.append(slider('Opacity', 0.05, 1, 0.01, p.opacity, (v) => { p.opacity = v; save(); }));
+  if (p.kind === 'fill') el.append(slider('Tolerance', 0, 120, 1, p.tolerance, (v) => { p.tolerance = v; save(); }));
+  if (p.kind !== 'picker') el.append(h('span.opt-sep'), switchEl('🎭 Also mask', brushState.autoMask, (v) => { brushState.autoMask = v; save(); E.requestDraw(); }, 'Add every stroke to the inpaint mask as well (paint and mark for inpainting in one go)'));
+}
+
 function buildPanel(el) {
   const p = preset();
-  const targetSeg = seg([['image', '🖼️ Image'], ['mask', '🎭 Mask']], brushState.target, (v) => { brushState.target = v; E.refreshPanel(); E.requestDraw(); }, '.block');
-  targetSeg.title = 'What the brush paints (Q)';
-  el.append(h('div.card.col', h('div.label', 'Paint on'), targetSeg,
-    brushState.target === 'image' ? switchEl('Also add strokes to the mask', brushState.autoMask, (v) => { brushState.autoMask = v; save(); }, 'Paint and mark the area for inpainting in one stroke') : h('p.small.muted', 'White = area NovelAI regenerates. Eraser removes mask. Fill masks a colour region of the image.')));
   const grid = h('div.tool-grid');
   ORDER.forEach((id, i) => {
     const q = brushState.presets[id];
     grid.append(h('button.btn' + (id === brushState.active ? '.on' : ''), { title: `${q.name} (${i + 1})`, on: { click: () => selectPreset(id) } }, h('span', { style: { fontSize: '17px' } }, q.icon), h('span', q.name.split(' ')[0])));
   });
   el.append(grid);
+  const L = E.active();
+  el.append(h('div.small.muted', L ? `Paints on: ${L.name}${L.kind === 'object' ? ' (will become a pixel layer)' : ''}${L.lockAlpha ? ' · alpha locked' : ''}` : 'Paints on a new layer'));
   const box = h('div.col');
   if (p.size != null) {
     const max = sizeMax(p);
-    const toS = (s) => Math.round(Math.sqrt(Math.max(0, (s - 1) / (max - 1))) * 1000);
-    const fromS = (v) => Math.max(1, Math.round(1 + (max - 1) * (v / 1000) ** 2));
-    const num = h('input.field.num', { type: 'number', min: 1, max, value: p.size });
-    const rng = h('input', { type: 'range', min: 0, max: 1000, value: toS(p.size) });
-    rng.addEventListener('input', () => { p.size = fromS(+rng.value); num.value = p.size; save(); E.requestDraw(); });
-    num.addEventListener('change', () => { p.size = clamp(+num.value || 1, 1, max); rng.value = toS(p.size); save(); });
-    box.append(h('div.slider', h('span.lbl', 'Size'), rng, num),
+    box.append(sizeSlider(p),
       h('div.row.wrap', [2, 5, 10, 20, 40, 80, 150].filter((s) => s <= max).map((s) => h('button.chip' + (p.size === s ? '.on' : ''), { on: { click: () => { p.size = s; save(); E.refreshPanel(); } } }, s))));
   }
   if (p.opacity != null) box.append(slider('Opacity', 0.05, 1, 0.01, p.opacity, (v) => { p.opacity = v; save(); }));
@@ -399,6 +423,7 @@ function buildPanel(el) {
       slider('Edge grow', 0, 3, 1, p.grow, (v) => { p.grow = v; save(); }, { title: 'Grow the fill under line-art edges to avoid halos' }),
       switchEl('Connected area only', p.contiguous, (v) => { p.contiguous = v; save(); }));
   }
+  if (p.kind === 'fill' || p.kind === 'picker') box.append(switchEl('Sample all layers', brushState.sampleAll, (v) => { brushState.sampleAll = v; save(); }, 'Look at the visible image (on) or only the active layer (off)'));
   if (p.kind === 'brush' || p.kind === 'smudge' || p.kind === 'eraser') {
     const more = h('div.col' + (brushState.more ? '' : '.hidden'),
       slider('Hardness', 0, 1, 0.01, p.hardness, (v) => { p.hardness = v; save(); }),
@@ -411,13 +436,27 @@ function buildPanel(el) {
   el.append(box, colorSection());
 }
 
+/** Foreground / background swatch for the ribbon; opens the full colour picker. */
+export function colorButton() {
+  const fg = h('span.cb-fg'), bg = h('span.cb-bg');
+  const btn = h('button.rb-color', { title: 'Colour (X swaps, D resets)' }, fg, bg);
+  const paint = () => { fg.style.background = brushState.fg; bg.style.background = brushState.bg; };
+  paint();
+  btn.addEventListener('click', () => {
+    if (btn.classList.contains('open')) { document.querySelector('.popover')?._close?.(); return; }
+    popover(btn, colorSection(), { cls: '.color-pop', onClose: () => { paint(); E.refreshPanel(); } });
+  });
+  E.on('color', paint);
+  return btn;
+}
+
 // ------------------------------------------------------------------ colour UI (swatches, HSV picker, recent, palette)
 
 export function colorSection() {
   const hex = h('input.field', { value: brushState.fg, style: { width: '96px', fontFamily: 'var(--mono)' } });
   hex.addEventListener('change', () => { if (/^#?[0-9a-f]{6}$/i.test(hex.value)) { setFg('#' + hex.value.replace('#', '')); redraw(); } });
   const fg = h('div.fg', { title: 'Foreground', style: { background: brushState.fg } });
-  const bg = h('div.bg', { title: 'Background (click to swap, X)', style: { background: brushState.bg }, on: { click: () => { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); redraw(); } } });
+  const bg = h('div.bg', { title: 'Background (click to swap, X)', style: { background: brushState.bg }, on: { click: () => { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); redraw(); E?.emit('color'); } } });
   const sv = h('canvas', { width: 220, height: 150 }), hue = h('canvas', { width: 18, height: 150 });
   let hsv = (() => { const c = hexToRgb(brushState.fg); return rgbToHsv(c.r, c.g, c.b); })();
   const drawSv = () => {
@@ -435,7 +474,7 @@ export function colorSection() {
     x.fillStyle = g; x.fillRect(0, 0, hue.width, H);
     x.fillStyle = '#fff'; x.fillRect(0, (hsv.h / 360) * H - 2, hue.width, 4);
   };
-  const fromHsv = () => { const c = hsvToRgb(hsv.h, hsv.s, hsv.v); brushState.fg = rgbToHex(c.r, c.g, c.b); fg.style.background = brushState.fg; hex.value = brushState.fg; drawSv(); drawHue(); };
+  const fromHsv = () => { const c = hsvToRgb(hsv.h, hsv.s, hsv.v); brushState.fg = rgbToHex(c.r, c.g, c.b); fg.style.background = brushState.fg; hex.value = brushState.fg; drawSv(); drawHue(); E?.emit('color'); };
   const drag = (cv, fn) => cv.addEventListener('pointerdown', (e) => {
     cv.setPointerCapture(e.pointerId);
     const mv = (ev) => { const r = cv.getBoundingClientRect(); fn(clamp((ev.clientX - r.left) / r.width, 0, 1), clamp((ev.clientY - r.top) / r.height, 0, 1)); fromHsv(); };
