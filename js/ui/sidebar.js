@@ -30,7 +30,9 @@ export function buildSidebar(root) {
   const modelSel = h('select.field');
   const effort = seg([['high', 'High'], ['medium', 'Medium']], g.effort, (v) => setGen({ effort: v }));
   effort.title = 'V5 Full effort: Medium is a distilled 14-step model that costs about 42% less';
-  const effortRow = h('div.row', h('span.label', 'Effort'), effort);
+  const effortNote = h('span.small.warn-text.hidden', { title: 'Precise Reference is on: Medium effort cannot be combined with it, so generations run at High effort' }, '→ High');
+  const effortRow = h('div.row', h('span.label', 'Effort'), effort, effortNote);
+  const syncEffortNote = () => effortNote.classList.toggle('hidden', !gen.effortForcedHigh());
   const capsHint = h('div.small.muted');
   // Opus V5 usage allowance: a small depleting ring next to the effort toggle
   const ringArc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -219,7 +221,7 @@ export function buildSidebar(root) {
   const secSettings = section('settings', 'Image Settings', settingsBody);
   function renderSettings() {
     const m = modelByKey(state.gen.modelKey);
-    const medium = m.effort && state.gen.effort === 'medium';
+    const medium = m.effort && state.gen.effort === 'medium' && !gen.effortForcedHigh();
     clear(settingsBody);
     const seedInp = h('input.field', { value: state.gen.seed, placeholder: 'Random', inputmode: 'numeric', style: { flex: 1 } });
     seedInp.addEventListener('change', () => setGen({ seed: seedInp.value.replace(/\D/g, '') }, 'self'));
@@ -249,7 +251,7 @@ export function buildSidebar(root) {
     const est = gen.costEstimate();
     const mode = gen.base.canvas ? (gen.maskHasContent(gen.base.mask) ? 'Inpaint' : 'Img2Img') : '';
     genBtn.firstChild.textContent = mode ? `✨ ${mode}` : '✨ Generate';
-    costEl.textContent = est.v5Usage ? ' · uses V5 allowance' : est.total === 0 ? ' · free' : ` · ${est.total} Anlas`;
+    costEl.textContent = gen.costLabel(est, 'uses V5 allowance');
   }
   async function runGenerate() {
     if (gen.isRunning()) return;
@@ -280,8 +282,9 @@ export function buildSidebar(root) {
     clear(ucPresetSel);
     for (const u of m.uc) ucPresetSel.append(h('option', { value: u.id, selected: u.id === state.gen.ucPreset }, u.label));
     if (!m.uc.some((u) => u.id === state.gen.ucPreset)) { state.gen.ucPreset = m.uc[0].id; ucPresetSel.value = m.uc[0].id; }
-    const medium = m.effort && state.gen.effort === 'medium';
+    const medium = m.effort && state.gen.effort === 'medium' && !gen.effortForcedHigh();
     ucPresetSel.disabled = medium;
+    syncEffortNote();
     secVibes.classList.toggle('dim', !m.caps.vibeTransfer);
   }
 
@@ -294,6 +297,7 @@ export function buildSidebar(root) {
   events.on('chunks', syncStyles);
   events.on('gen', (p, src) => {
     if (p.modelKey || p.effort) { syncModel(); renderSettings(); syncUsage(); syncStyles(); }
+    if (p.refs) { const was = !effortNote.classList.contains('hidden'); syncEffortNote(); if (was !== gen.effortForcedHigh()) { syncModel(); renderSettings(); } }
     if (p.styles) syncStyles();
     if (p.width || p.height || p.resGroup) syncRes();
     if (p.reload) {

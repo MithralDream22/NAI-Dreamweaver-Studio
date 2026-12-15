@@ -199,7 +199,8 @@ export function assemble(model, raw, { quality = true, qualityId = 'standard', u
 
 export function promptParts(g = state.gen, opts = {}) {
   const model = modelByKey(g.modelKey);
-  const medium = model.effort && g.effort === 'medium';
+  // Medium effort can't be combined with Precise Reference: generate those at High effort
+  const medium = model.effort && g.effort === 'medium' && !prActive(g, model);
   const raw = resolvePrompts(g, opts);
   const a = assemble(model, raw, { quality: g.quality, qualityId: g.qualityId, ucPresetId: g.ucPreset, medium, furry: g.furry });
   return { model, ...a, medium, raw };
@@ -214,6 +215,20 @@ export function activeCharacters(g = state.gen, resolved = null) {
     .map((it) => ({ ...it, sources: it.sources.map((id) => idx.get(id)).filter((i) => i != null), targets: it.targets.map((id) => idx.get(id)).filter((i) => i != null) }))
     .filter((it) => it.action.trim() && it.sources.length && (it.type === 'mutual' ? it.sources.length + it.targets.length >= 2 : it.targets.length));
   return { chars: chars.map((c) => ({ prompt: text(c).prompt, uc: text(c).uc, center: { x: c.x, y: c.y } })), interactions };
+}
+
+/** Any Precise Reference switched on (and supported by the model)? */
+export function prActive(g = state.gen, model = modelByKey(g.modelKey)) {
+  return !!model.caps.characterReference && g.refs.some((r) => r.enabled);
+}
+/** True when V5 Medium effort is selected but Precise Reference forces High. */
+export const effortForcedHigh = (g = state.gen) => { const m = modelByKey(g.modelKey); return !!m.effort && g.effort === 'medium' && prActive(g, m); };
+
+/** Button text for a cost estimate: the V5 allowance does not cover Precise Reference / extra vibes. */
+export function costLabel(est, allowance = 'V5 allowance') {
+  const extra = est.total - est.base;
+  if (est.v5Usage) return extra > 0 ? ` · ${allowance} + ${extra} Anlas` : ` · ${allowance}`;
+  return est.total === 0 ? ' · free' : ` · ${est.total} Anlas`;
 }
 
 export function randomSeed() { return Math.floor(Math.random() * 4294967295); }
@@ -325,7 +340,7 @@ export async function generate(opts = {}) {
   events.emit('running', true);
   try {
     const job = {
-      modelKey: g.modelKey, effort: g.effort, action,
+      modelKey: g.modelKey, effort: effortForcedHigh(g) ? 'high' : g.effort, action,
       prompt: parts.prompt, uc: parts.uc, ucPresetText: parts.ucPresetText,
       width, height, seed, steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule,
       cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus, transparent: g.transparent,
@@ -345,7 +360,7 @@ export async function generate(opts = {}) {
       region = { plan, patch: out.patch };
     }
     const rec = await saveResult(blob, {
-      kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: g.effort, seed,
+      kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: effortForcedHigh(g) ? 'high' : g.effort, seed,
       prompt: g.prompt, uc: g.uc, quality: g.quality, ucPreset: g.ucPreset, furry: g.furry,
       resolved: { prompt: parts.raw.prompt, uc: parts.raw.uc, characters: Object.fromEntries(parts.raw.chars) }, styles: parts.raw.styles,
       characters: g.characters.map((c) => ({ ...c })), interactions: g.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] })),

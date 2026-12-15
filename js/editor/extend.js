@@ -1,7 +1,7 @@
-// Extend Canvas: grow an image to one of NovelAI's aspect ratios (by default the free 832×1216,
-// 1216×832 and 1024×1024), reposition / scale the original inside it, fill the new area, mask it
-// for inpainting, then scale the whole thing down to the target resolution so it can go straight
-// into Img2Img or Inpaint.
+// Extend / Crop: fit an image into one of NovelAI's sizes (by default the free 832×1216, 1216×832 and
+// 1024×1024). Make the canvas bigger than the image to extend it (the new area is filled and masked for
+// inpainting), or smaller / zoom the image in to crop it. Drag to reposition. The result is scaled to the
+// target resolution so it can go straight into Img2Img or Inpaint.
 
 import { h, clear, clamp, makeCanvas, resizeCanvas, modal } from '../util.js';
 import { FREE_SHAPES, RESOLUTIONS } from '../api/models.js';
@@ -9,6 +9,7 @@ import { slider, seg, switchEl, select } from '../ui/widgets.js';
 import * as gen from '../generate.js';
 
 const prefs = { room: 0.25, fill: 'blur', mask: true, overlap: 24, feather: 12, scale: 1 };
+const MIN_ROOM = -0.8, MAX_ZOOM = 4;
 
 function shapeOf(w, hh) { const a = w / hh; return a > 1.08 ? 'landscape' : a < 0.92 ? 'portrait' : 'square'; }
 
@@ -24,14 +25,16 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
   const info = h('div.small.muted');
   const ctrls = h('div.col', { style: { minWidth: '280px', flex: 1 } });
 
+  /** Frame = the output canvas in original-image pixels. Bigger than the image extends, smaller crops. */
   function geom() {
     const A = st.target.w / st.target.h;
-    const cw = w0 * st.scale, ch = h0 * st.scale;
-    const CW0 = Math.max(cw, ch * A), CH0 = CW0 / A;
+    const CW0 = Math.max(w0, h0 * A), CH0 = CW0 / A;          // smallest frame that holds the whole image
     const CW = CW0 * (1 + st.room), CH = CH0 * (1 + st.room);
+    const cw = w0 * st.scale, ch = h0 * st.scale;              // the image, zoomed
     if (st.ox == null) { st.ox = (CW - cw) / 2; st.oy = (CH - ch) / 2; }
-    st.ox = clamp(st.ox, 0, Math.max(0, CW - cw)); st.oy = clamp(st.oy, 0, Math.max(0, CH - ch));
-    return { CW, CH, cw, ch, k: st.target.w / CW };
+    // an image smaller than the frame stays inside it; a bigger one always covers it (no gaps from cropping)
+    st.ox = clamp(st.ox, Math.min(0, CW - cw), Math.max(0, CW - cw)); st.oy = clamp(st.oy, Math.min(0, CH - ch), Math.max(0, CH - ch));
+    return { CW, CH, cw, ch, k: st.target.w / CW, CW0, CH0 };
   }
 
   /** Render the result at output size (or a scaled preview). Returns {image, mask}. */
@@ -110,8 +113,13 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
     if (r.mask) { const t = makeCanvas(pv.width, pv.height), tx = t.getContext('2d'); tx.drawImage(r.mask, 0, 0); tx.globalCompositeOperation = 'source-in'; tx.fillStyle = '#ff3d7f'; tx.fillRect(0, 0, t.width, t.height); x.globalAlpha = 0.35; x.drawImage(t, 0, 0); x.globalAlpha = 1; }
     x.strokeStyle = '#00e5ff'; x.setLineDash([5, 4]); x.lineWidth = 1.5; x.strokeRect(r.rect.rx, r.rect.ry, r.rect.rw, r.rect.rh); x.setLineDash([]);
     const g = r.g;
-    const contentPct = Math.round((g.cw * g.k * g.ch * g.k) / (st.target.w * st.target.h) * 100);
-    info.textContent = `Extended canvas ${Math.round(g.CW)}×${Math.round(g.CH)} → scaled to ${st.target.w}×${st.target.h} (×${g.k.toFixed(3)}). The original covers ${contentPct}% of the result.`;
+    const ix = Math.max(0, Math.min(g.CW, st.ox + g.cw) - Math.max(0, st.ox)), iy = Math.max(0, Math.min(g.CH, st.oy + g.ch) - Math.max(0, st.oy));
+    const shownPct = Math.round((ix * iy) / (g.cw * g.ch) * 100), coverPct = Math.round((ix * iy) / (g.CW * g.CH) * 100);
+    const zoom = g.k * st.scale;
+    info.textContent = `Result ${st.target.w}×${st.target.h}. `
+      + (shownPct < 100 ? `Cropped: shows ${shownPct}% of the original` : 'Shows the whole original')
+      + (coverPct < 100 ? `, ${100 - coverPct}% of the result is new area` : '')
+      + ` · image scaled ×${zoom.toFixed(2)}${zoom > 1.05 ? ' (upscaled)' : ''}.`;
     pv._ps = ps;
   }
 
@@ -140,12 +148,15 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
       seg(FREE_SHAPES.map((s) => [s.id, `${s.label} ${s.w}×${s.h}`]), st.target.id, (v) => { st.target = FREE_SHAPES.find((s) => s.id === v); st.ox = null; draw(); controls(); }, '.block'),
       sizeSel,
       st.target.id === 'custom' ? h('div.small', 'Target: ' + st.target.label) : null,
-      slider('Add room', 0, 1.5, 0.05, st.room, (v) => { st.room = v; prefs.room = v; st.ox = null; draw(); }, { title: 'How much bigger than the smallest canvas that fits the original' }),
-      slider('Original size', 0.3, 1, 0.01, st.scale, (v) => { st.scale = v; prefs.scale = v; st.ox = null; draw(); }, { title: 'Shrink the original inside the new canvas' }),
+      h('div.row.wrap',
+        h('button.btn.small', { title: 'Show the whole image, extending where the shape differs', on: { click: () => { st.room = 0; st.scale = 1; st.ox = null; draw(); controls(); } } }, '⤢ Fit (extend)'),
+        h('button.btn.small', { title: 'Fill the shape completely, cropping the overhang', on: { click: () => { const g = geom(); st.room = 0; st.scale = Math.max(g.CW0 / w0, g.CH0 / h0); st.ox = null; draw(); controls(); } } }, '✂ Fill (crop)')),
+      slider('Canvas size', MIN_ROOM, 1.5, 0.05, st.room, (v) => { st.room = v; prefs.room = v; st.ox = null; draw(); }, { title: 'Above 0 adds room around the image (extend); below 0 makes the frame smaller (crop)' }),
+      slider('Image zoom', 0.3, MAX_ZOOM, 0.01, st.scale, (v) => { st.scale = v; prefs.scale = v; st.ox = null; draw(); }, { title: 'Shrink the image inside the frame, or zoom in to crop to a detail' }),
       h('div.label', 'Position (or drag the image)'),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 34px)', gap: '3px' } },
         ...[[0, 0, '↖'], [0.5, 0, '↑'], [1, 0, '↗'], [0, 0.5, '←'], [0.5, 0.5, '•'], [1, 0.5, '→'], [0, 1, '↙'], [0.5, 1, '↓'], [1, 1, '↘']].map(([ax, ay, l]) => h('button.btn.small', { on: { click: () => anchor(ax, ay) } }, l))),
-      h('div.label', 'Fill the new area with'),
+      h('div.label', 'Fill new area with'),
       seg([['blur', 'Blurred image'], ['edge', 'Edge stretch'], ['grey', 'Grey'], ['white', 'White'], ['black', 'Black']], st.fill, (v) => { st.fill = v; prefs.fill = v; draw(); }),
       switchEl('Mask the new area for inpainting', st.mask, (v) => { st.mask = v; prefs.mask = v; draw(); controls(); }),
       st.mask ? slider('Overlap', 0, 96, 2, st.overlap, (v) => { st.overlap = v; prefs.overlap = v; draw(); }, { title: 'How far the mask reaches into the original so the seam blends' }) : null,
@@ -153,7 +164,7 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
       info);
   }
 
-  const m = modal('Extend canvas', h('div.row', { style: { alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap' } }, frame, ctrls), {
+  const m = modal('Extend / crop canvas', h('div.row', { style: { alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap' } }, frame, ctrls), {
     wide: true,
     footer: [
       h('button.btn', { on: { click: () => m.close() } }, 'Cancel'),

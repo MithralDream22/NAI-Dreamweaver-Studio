@@ -81,10 +81,10 @@ export function buildStage(stageEl, historyEl) {
     h('div.group',
       h('button.btn', { title: 'Use this image as the Image2Image base', on: { click: () => useAsBase() } }, '🖼️ Img2Img'),
       h('button.btn', { title: 'Open the canvas: paint, mask and inpaint together', on: { click: () => editCurrent() } }, '🎨 Canvas'),
-      h('button.btn', { title: 'Extend the canvas to a NovelAI aspect ratio', on: { click: () => extendCurrent() } }, '⤢ Extend'),
+      h('button.btn', { title: 'Extend or crop to a NovelAI size', on: { click: () => extendCurrent() } }, '⤢ Extend / crop'),
       h('button.btn', { title: 'Director Tools', on: { click: (e) => directorMenu(e.currentTarget) } }, '🎭 ▾')),
     h('div.group',
-      h('button.icon-btn', { title: 'Reuse these settings (prompt, characters, seed…)', on: { click: () => reuse(true) } }, '♻️'),
+      h('button.icon-btn', { title: 'Reuse these settings (prompt, characters, sampler…; not the seed — use 🌱 for that)', on: { click: () => reuse(true) } }, '♻️'),
       h('button.icon-btn', { title: 'Copy seed into the seed field', on: { click: () => { if (current?.meta?.seed != null) { setGen({ seed: String(current.meta.seed) }); toast('Seed ' + current.meta.seed); } } } }, '🌱'),
       h('button.icon-btn', { title: 'More', on: { click: (e) => moreMenu(e.currentTarget) } }, '⋯')),
     h('div.group',
@@ -174,7 +174,6 @@ export function buildStage(stageEl, historyEl) {
     if (all) {
       for (const k of ['steps', 'scale', 'sampler', 'noiseSchedule', 'cfgRescale', 'varietyPlus', 'modelKey', 'effort']) if (m[k] != null) patch[k] = m[k];
       if (m.width && m.height && current.meta.kind !== 'enhance') { patch.width = m.width; patch.height = m.height; }
-      if (m.seed != null) patch.seed = String(m.seed);
       if (m.characters) patch.characters = m.characters.map((c) => ({ ...c }));
       if (m.interactions) patch.interactions = m.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] }));
     }
@@ -274,7 +273,7 @@ export function buildStage(stageEl, historyEl) {
         { label: '✨ Enhance', fn: doEnhance },
         { label: '🖼️ Use as Img2Img', fn: useAsBase },
         { label: '🎨 Open in canvas', fn: editCurrent },
-        { label: '⤢ Extend canvas', fn: extendCurrent },
+        { label: '⤢ Extend / crop canvas', fn: extendCurrent },
         { label: '♻️ Reuse settings', fn: () => reuse(true) },
         { label: '⬇️ Download', fn: () => downloadBlob(rec.blob, gen.fileName(rec)) },
         { sep: true },

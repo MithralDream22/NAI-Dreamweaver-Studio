@@ -89,11 +89,11 @@ NovelAI's image API allows requests from any web page, so no proxy is needed.
 - **Characters:** up to 6 (V4/V4.5) or 32 (V5), reorder with the ▲ ▼ buttons or by dragging ⠿, per-character undesired content, positions on the 5×5 grid (V4/V4.5) or freely on a pad (V5), "AI's choice" or manual.
 - **Interactions editor** (after NAIWeaver): pick an action tag (with autocomplete), Source → Target or Mutual, any number of characters on each side. The dialog shows exactly what is sent (`source#hug`, `target#hug`, `mutual#…`).
 - **Vibe Transfer** in a two-column grid with **− / +** buttons for Information and Strength (±0.05, Shift ±0.01), a big yellow on/off toggle and a small delete button (from *Vibe Transfer two-column grid*). Encodings are cached, so each vibe is encoded once per model and setting.
-- **Precise Reference:** Character / Style / Character & Style / Outfit (V5), strength, fidelity (V4.5), "prefer same outfit" (V5).
+- **Precise Reference:** Character / Style / Character & Style / Outfit (V5), strength, fidelity (V4.5), "prefer same outfit" (V5). Each costs 5 Anlas, also at free sizes and on top of the V5 allowance, and V5 generations with a Precise Reference always run at High effort (Medium can't use it).
 - **Reference and vibe presets:** ☆ on any vibe or reference saves it, with its settings, to a 📚 Library you can search, label and add from. Saved vibes keep their encodings, so using one again costs no Anlas.
 - **Image settings:** steps, guidance, rescale, seed (random / reuse last), sampler, noise schedule, Variety+, transparent background (V5).
 - **Cost on the button:** free, uses the V5 allowance, or the Anlas estimate (NovelAI's own formula).
-- **History** on the right: favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and seed back.
+- **History** on the right: favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and settings back (not the seed — 🌱 copies that).
 - **Director Tools:** remove background, line art, sketch, colorize, emotion, declutter.
 
 ### Prompt editor
@@ -187,15 +187,15 @@ Navigation: wheel zooms (or Ctrl+wheel if you turn that off), middle mouse or Sp
 
 Settings → **Downloads** sets the folder every ⬇️ download, export and project save goes into, without asking. In the desktop app that is a real folder of your choice (default `~/Pictures/NAI Dreamweaver Studio`); in Chrome / Edge the web version can write into a chosen folder too (the browser may ask once per session for permission), other browsers use their own download folder. Existing files are never overwritten (`name (2).png`). "Ask where to save each time" brings the save dialog back; "Also save every new image automatically" saves each generation there as well.
 
-### Extend Canvas (⤢)
+### Extend / crop (⤢)
 
-Grow an image to one of NovelAI's aspect ratios — by default the free **832×1216**, **1216×832** and **1024×1024** shapes, or any other NovelAI size:
+Fit an image into one of NovelAI's sizes — by default the free **832×1216**, **1216×832** and **1024×1024** shapes, or any other NovelAI size — by **extending** it, **cropping** it, or both:
 
-1. Pick the target shape and how much room to add; optionally shrink the original.
-2. **Drag the original** to where you want it (or use the 9 position buttons).
-3. Fill the new area with a blurred copy of the image, stretched edges, grey, white or black.
-4. The new area (plus an adjustable overlap into the original, feathered) is **masked for inpainting**.
-5. The whole canvas is **scaled down to the target resolution** (e.g. back to 832×1216), so it goes straight into the canvas or the Image2Image card, ready to inpaint at a free size.
+1. Pick the target shape. **⤢ Fit (extend)** shows the whole image and adds room where the shape differs; **✂ Fill (crop)** fills the shape and crops the overhang.
+2. **Canvas size** above 0 adds room around the image, below 0 crops; **Image zoom** shrinks the image inside the frame or zooms in to crop to a detail.
+3. **Drag the image** to where you want it (or use the 9 position buttons).
+4. Any new area is filled with a blurred copy of the image, stretched edges, grey, white or black, and **masked for inpainting** (plus an adjustable, feathered overlap into the original). A pure crop has no mask.
+5. The result is **scaled to the target resolution** (e.g. 832×1216), so it goes straight into the canvas or the Image2Image card, ready to inpaint or Img2Img at a free size.
 
 ---
 

@@ -654,7 +654,7 @@ function build() {
     h('button.icon-btn', { title: 'Zoom 100%', on: { click: () => { const r = viewEl.getBoundingClientRect(); E.zoomAt(r.width / 2, r.height / 2, 1 / E.view.zoom); } } }, '1:1'),
     h('span.grow'),
     guides.buttons(), posBtn,
-    h('button.btn.small', { title: 'Extend the canvas to a NovelAI aspect ratio', on: { click: () => extendFromEditor() } }, '⤡ Extend'),
+    h('button.btn.small', { title: 'Extend or crop the canvas to a NovelAI size', on: { click: () => extendFromEditor() } }, '⤡ Extend / crop'),
     h('button.btn.small', { title: 'Use as Image2Image base in the sidebar and close', on: { click: () => useAsBase() } }, '🖼️ Use as base'),
     h('button.btn.small', { title: 'Open a project (.xcf) or an image (Ctrl+O)', on: { click: () => openFromDisk() } }, '📂 Open'),
     h('button.btn.small', { title: 'Save, export, history', on: { click: (e) => popupMenu(e.currentTarget, [

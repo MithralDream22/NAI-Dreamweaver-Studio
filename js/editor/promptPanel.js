@@ -72,7 +72,7 @@ export function buildPromptPanel({ onGenerate, onPositions, getDoc, getPlan }) {
     const plan = getPlan?.();
     genLabel.textContent = (hasMask ? '✨ Inpaint' : '✨ Img2Img') + (plan ? (plan.mode === 'focus' ? ' 🎯' : ' 🧵') : '');
     const est = gen.costEstimate(plan ? { genSize: { w: plan.gw, h: plan.gh } } : { canvas: doc ? { width: doc.w, height: doc.h } : null });
-    costEl.textContent = est.v5Usage ? ' · V5 allowance' : est.total === 0 ? ' · free' : ` · ${est.total} Anlas`;
+    costEl.textContent = gen.costLabel(est);
   }
 
   const el = h('div.ed-prompt',
