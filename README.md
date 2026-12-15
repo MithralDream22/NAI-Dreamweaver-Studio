@@ -89,12 +89,13 @@ NovelAI's image API allows requests from any web page, so no proxy is needed.
 - **Characters:** up to 6 (V4/V4.5) or 32 (V5), reorder with the ▲ ▼ buttons or by dragging ⠿, per-character undesired content, positions on the 5×5 grid (V4/V4.5) or freely on a pad (V5), "AI's choice" or manual.
 - **Interactions editor** (after NAIWeaver): pick an action tag (with autocomplete), Source → Target or Mutual, any number of characters on each side. The dialog shows exactly what is sent (`source#hug`, `target#hug`, `mutual#…`).
 - **Vibe Transfer** in a two-column grid with **− / +** buttons for Information and Strength (±0.05, Shift ±0.01), a big yellow on/off toggle and a small delete button (from *Vibe Transfer two-column grid*). Encodings are cached, so each vibe is encoded once per model and setting.
-- **Precise Reference:** Character / Style / Character & Style / Outfit (V5), strength, fidelity (V4.5), "prefer same outfit" (V5). Each costs 5 Anlas, also at free sizes and on top of the V5 allowance, and V5 generations with a Precise Reference always run at High effort (Medium can't use it).
+- **NovelAI vibe files:** drop `.naiv4vibe` or `.naiv4vibebundle` files anywhere in the app (or pick them with ⬆ or the Vibe Transfer drop area). A picker shows every vibe in the file with its thumbnail, so you choose which to import and which to skip, and whether they go to your current vibes, the 📚 Library or both. The encodings NovelAI already made come along, so using them costs no Anlas; Information Extracted is set to a value that is already encoded for the selected model when there is one.
+- **Precise Reference:** Character / Style / Character & Style / Outfit (V5), strength, fidelity (V4.5), "prefer same outfit" (V5). Each costs 5 Anlas, also at free sizes and on top of the V5 allowance, and V5 generations with a Precise Reference always run at High effort (Medium can't use it). V5 inpainting can't use Precise Reference yet, so references are left out of V5 inpaints (no extra cost, Medium stays available); switch off *Settings → Models → Ignore Precise References when inpainting with V5* once NovelAI supports it.
 - **Reference and vibe presets:** ☆ on any vibe or reference saves it, with its settings, to a 📚 Library you can search, label and add from. Saved vibes keep their encodings, so using one again costs no Anlas.
 - **Image settings:** steps, guidance, rescale, seed (random / reuse last), sampler, noise schedule, Variety+, transparent background (V5).
-- **Cost on the button:** free, uses the V5 allowance, or the Anlas estimate (NovelAI's own formula).
-- **History** on the right: favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and settings back (not the seed — 🌱 copies that).
-- **Director Tools:** remove background, line art, sketch, colorize, emotion, declutter.
+- **Cost on the button:** free, uses the V5 allowance, or the Anlas estimate (NovelAI's own formula, including V5's 1.5× price).
+- **History** on the right: favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and settings back (not the seed — 🌱 copies that). If the prompt or undesired content contains a quality-tag set or an undesired-content preset of that model (in any order, also without the text tags), those tags are left out and the matching preset is switched on instead.
+- **Director Tools:** remove background, line art, sketch, colorize, emotion, declutter. Each entry shows its price for the current image: free on Opus up to 1 megapixel, otherwise priced like a 28-step generation of the image scaled into 1–3 MP; background removal always costs Anlas (3× that + 5).
 
 ### Prompt editor
 
@@ -133,7 +134,7 @@ Cards show the tags coloured by group, can be pinned ★, filtered by category, 
 
 ### Enhance (upscale)
 
-One click on **✨ Enhance** upscales the current image with **V5 Full, High effort, strength 0.2, noise 0, Max** — whatever model made the image. The settings are tucked behind the **▾** next to the button (model, effort, strength, noise, Max / 2× / 1.5× / 1×). The button's tooltip shows the output size and the Anlas estimate (Max always costs Anlas, even on Opus).
+One click on **✨ Enhance** upscales the current image with **V5 Full, High effort, strength 0.2, noise 0, Max** — whatever model made the image. The settings are tucked behind the **▾** next to the button (model, effort, strength, noise, Max / 2× / 1.5× / 1×). The button shows the estimated cost (free, V5 allowance or Anlas); its tooltip adds the output size. Max always costs Anlas, even on Opus.
 
 ### Canvas: layers, painting and inpainting
 
@@ -155,7 +156,7 @@ Open any image with **🎨 Canvas**. The workspace keeps NovelAI's layout:
 
 In the canvas the result layer of a focused or re-stitched generation only holds the part that changed; the history always gets the full, stitched image.
 
-**Inpaint mask.** The mask is its own tool (**🎭 Mask**, Q): a hard pen and eraser at 100% (the mask is snapped to NovelAI's 8×8 grid anyway), **X** switches pen ⇄ eraser, `[ ]` size. **🎨 Display ▾** opens NovelAI-style settings: 10 mask colours, opacity, border, pattern (solid, diagonal, crosshatch, dots, grid, checker, hearts) and a preview of the exact 8px blocks NovelAI receives. **H** keeps the mask visible while other tools are active. Grow / shrink, invert, mask all, from selection, from layer.
+**Inpaint mask.** The mask is its own tool (**🎭 Mask**, Q): a hard pen and eraser at 100% (the mask is snapped to NovelAI's 8×8 grid anyway), **X** switches pen ⇄ eraser, `[ ]` size. **🎨 Display ▾** opens NovelAI-style settings: 10 mask colours, opacity, border, pattern (solid, diagonal, crosshatch, dots, grid, checker, hearts) and a preview of the exact 8px blocks NovelAI receives. While the 8px preview is on, the mask brush outline (and the brush outline when *Also mask* is on) shows the 8×8 blocks it will paint instead of a circle. **H** keeps the mask visible while other tools are active. Grow / shrink, invert, mask all, from selection, from layer.
 
 Tools (ported from the Creative Studio userscripts):
 

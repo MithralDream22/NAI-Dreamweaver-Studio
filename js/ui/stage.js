@@ -4,12 +4,13 @@ import { h, clear, toast, popupMenu, modal, downloadBlob, blobToCanvas, canvasTo
 import { state, events, setGen, setSettings } from '../state.js';
 import * as db from '../db.js';
 import * as gen from '../generate.js';
-import { modelByKey, visibleModels, estimateAnlas } from '../api/models.js';
+import { modelByKey, visibleModels, estimateAnlas, estimateToolAnlas } from '../api/models.js';
 import { openEditor, openProjectFile } from '../editor/editor.js';
 import { openExtend } from '../editor/extend.js';
 import { slider, seg, select } from './widgets.js';
 import { openSettings } from './settings.js';
 import { setThumbSource } from './chunks.js';
+import { importVibeFiles, isVibeFile } from './references.js';
 
 let current = null;          // history record being shown
 let records = [];            // history list (newest first, without full blobs revoked)
@@ -60,12 +61,22 @@ export function buildStage(stageEl, historyEl) {
   viewer.addEventListener('pointerup', () => { drag = null; });
   viewer.addEventListener('dblclick', () => { zoom = 1; panX = panY = 0; applyZoom(); });
   img.addEventListener('dragstart', (e) => { if (current) e.dataTransfer.setData('application/x-ndws-history', current.id); if (zoom !== 1) e.preventDefault(); });
+  // NovelAI vibe files dropped anywhere in the app open the import picker
+  document.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    if (e.defaultPrevented) return;
+    e.preventDefault();   // never navigate away to a dropped file
+    const vf = [...(e.dataTransfer?.files || [])].filter(isVibeFile);
+    if (vf.length) importVibeFiles(vf);
+  });
   // import by drop
   viewer.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
   viewer.addEventListener('drop', async (e) => {
     const all = [...e.dataTransfer.files];
     const xcf = all.find((f) => /\.xcf$/i.test(f.name));
     if (xcf) { e.preventDefault(); openProjectFile(xcf); return; }   // a saved canvas project
+    const vf = all.filter(isVibeFile);
+    if (vf.length) { e.preventDefault(); importVibeFiles(vf); return; }   // NovelAI vibe files
     const files = all.filter((f) => f.type.startsWith('image/'));
     if (!files.length) return;
     e.preventDefault();
@@ -73,7 +84,8 @@ export function buildStage(stageEl, historyEl) {
   });
 
   // ---------------------------------------------------------- action bar
-  const enhanceBtn = h('button.btn.primary', { title: 'Enhance (upscale)', on: { click: () => doEnhance() } }, '✨ Enhance');
+  const enhanceCost = h('span.btn-cost');
+  const enhanceBtn = h('button.btn.primary', { title: 'Enhance (upscale)', on: { click: () => doEnhance() } }, '✨ Enhance', enhanceCost);
   const enhanceMore = h('button.btn', { title: 'Enhance settings', on: { click: () => openEnhanceSettings() } }, '▾');
   const favBtn = h('button.icon-btn', { title: 'Favourite (kept when history is trimmed)', on: { click: () => toggleFav() } }, '☆');
   const bar = h('div.stage-bar',
@@ -115,10 +127,13 @@ export function buildStage(stageEl, historyEl) {
   show(null);
 
   function updateEnhanceTitle() {
-    if (!current) return;
+    if (!current) { enhanceCost.textContent = ''; return; }
     const plan = gen.enhancePlan(current.w, current.h);
-    const est = estimateAnlas({ width: plan.outW, height: plan.outH, steps: 23, isOpus: !!gen.lastSubscription?.isOpus, strength: state.settings.enhance.strength, upscaledEnhance: plan.max });
-    enhanceBtn.title = `Enhance with ${plan.model.short} ${state.settings.enhance.effort === 'medium' ? 'Medium' : 'High'} · strength ${state.settings.enhance.strength} · noise ${state.settings.enhance.noise} · ${plan.max ? 'Max' : state.settings.enhance.scale + '×'} → ${plan.outW}×${plan.outH} · ≈${est.total} Anlas`;
+    const medium = plan.model.effort && state.settings.enhance.effort === 'medium';
+    const est = estimateAnlas({ width: plan.outW, height: plan.outH, steps: medium ? 14 : 23, medium, isOpus: !!gen.lastSubscription?.isOpus, strength: state.settings.enhance.strength, upscaledEnhance: plan.max, v5: plan.model.family === 'v5' });
+    const v5Usage = plan.model.caps.opusUsageLimit && gen.lastSubscription?.isOpus && est.free;
+    enhanceCost.textContent = v5Usage ? ' · V5 allowance' : est.total ? ` · ${est.total} Anlas` : ' · free';
+    enhanceBtn.title = `Enhance with ${plan.model.short} ${medium ? 'Medium' : 'High'} · strength ${state.settings.enhance.strength} · noise ${state.settings.enhance.noise} · ${plan.max ? 'Max (always costs Anlas)' : state.settings.enhance.scale + '×'} → ${plan.outW}×${plan.outH} · ≈${est.total} Anlas (estimate)`;
   }
 
   async function doEnhance() {
@@ -171,27 +186,38 @@ export function buildStage(stageEl, historyEl) {
     if (m.quality != null) patch.quality = m.quality;
     if (m.ucPreset) patch.ucPreset = m.ucPreset;
     if (m.furry != null) patch.furry = !!m.furry;
+    if (m.qualityId) patch.qualityId = m.qualityId;
     if (all) {
       for (const k of ['steps', 'scale', 'sampler', 'noiseSchedule', 'cfgRescale', 'varietyPlus', 'modelKey', 'effort']) if (m[k] != null) patch[k] = m[k];
       if (m.width && m.height && current.meta.kind !== 'enhance') { patch.width = m.width; patch.height = m.height; }
       if (m.characters) patch.characters = m.characters.map((c) => ({ ...c }));
       if (m.interactions) patch.interactions = m.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] }));
     }
+    // quality tags / UC preset written out in the prompt → switch the preset on instead
+    const found = gen.matchPresets(modelByKey(patch.modelKey || state.gen.modelKey), patch.prompt, patch.uc);
+    const note = [];
+    if (found.quality) { patch.prompt = found.prompt; patch.quality = true; patch.qualityId = found.qualityId; note.push('quality tags'); }
+    if (found.furry) { patch.prompt = found.prompt; patch.furry = true; note.push('furry mode'); }
+    if (found.ucPreset) { patch.uc = found.uc; patch.ucPreset = found.ucPreset; note.push('UC preset'); }
+    else if (patch.ucPreset == null && m.ucPreset === undefined) patch.ucPreset = 'none';
     setGen(patch);
     events.emit('gen', { reload: true, characters: 'reload' });
-    toast('Settings loaded.', { kind: 'ok' });
+    toast(note.length ? `Settings loaded · switched on: ${note.join(', ')}.` : 'Settings loaded.', { kind: 'ok' });
   }
 
   function directorMenu(anchor) {
     if (!current) return;
     const run = async (type, extra) => { const r = await gen.directorTool(current.blob, type, extra); if (r) show(r); };
+    // price per tool (NovelAI's web-client formula; free on Opus up to 1 MP except background removal)
+    const opus = !!gen.lastSubscription?.isOpus;
+    const cost = (t) => { const a = estimateToolAnlas(t, current.w, current.h, opus); return a ? `  ·  ${a} Anlas` : '  ·  free'; };
     popupMenu(anchor, [
-      { label: 'Remove background', fn: () => run('bg-removal') },
-      { label: 'Line art', fn: () => run('lineart') },
-      { label: 'Sketch', fn: () => run('sketch') },
-      { label: 'Colorize…', fn: () => askPrompt('Colorize', true).then((r) => r && run('colorize', r)) },
-      { label: 'Emotion…', fn: () => askEmotion().then((r) => r && run('emotion', r)) },
-      { label: 'Declutter', fn: () => run('declutter') },
+      { label: 'Remove background' + cost('bg-removal'), fn: () => run('bg-removal') },
+      { label: 'Line art' + cost('lineart'), fn: () => run('lineart') },
+      { label: 'Sketch' + cost('sketch'), fn: () => run('sketch') },
+      { label: 'Colorize…' + cost('colorize'), fn: () => askPrompt('Colorize', true).then((r) => r && run('colorize', r)) },
+      { label: 'Emotion…' + cost('emotion'), fn: () => askEmotion().then((r) => r && run('emotion', r)) },
+      { label: 'Declutter' + cost('declutter'), fn: () => run('declutter') },
     ]);
   }
   function askPrompt(title, defry) {
@@ -259,7 +285,7 @@ export function buildStage(stageEl, historyEl) {
   historyEl.append(h('div.hist-head',
     h('span.label.grow', 'History'),
     favFilter,
-    h('button.icon-btn.sm', { title: 'Import images (keeps NovelAI metadata) or open a canvas project (.xcf)', on: { click: async () => { for (const f of await pickFiles('image/*,.xcf', true)) { if (/\.xcf$/i.test(f.name)) openProjectFile(f); else show(await gen.importImage(f)); } } } }, '⬆')), historyList);
+    h('button.icon-btn.sm', { title: 'Import images (keeps NovelAI metadata), NovelAI vibe files (.naiv4vibe / .naiv4vibebundle) or a canvas project (.xcf)', on: { click: async () => { const fs = await pickFiles('image/*,.xcf,.naiv4vibe,.naiv4vibebundle', true); const vf = fs.filter(isVibeFile); if (vf.length) importVibeFiles(vf); for (const f of fs) { if (/\.xcf$/i.test(f.name)) openProjectFile(f); else if (!isVibeFile(f)) show(await gen.importImage(f)); } } } }, '⬆')), historyList);
 
   function thumb(rec) {
     if (!urls.has(rec.id)) urls.set(rec.id, URL.createObjectURL(rec.thumb || rec.blob));
@@ -293,6 +319,7 @@ export function buildStage(stageEl, historyEl) {
   events.on('show', (rec) => show(rec));
   events.on('running', (on) => busy.classList.toggle('hidden', !on));
   events.on('settings', (p) => { if (p.enhance) updateEnhanceTitle(); });
+  events.on('subscription', () => updateEnhanceTitle());
   events.on('subscription', updateEnhanceTitle);
 
   // keyboard: ←/→ browse history

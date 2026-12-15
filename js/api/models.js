@@ -126,13 +126,30 @@ export const snap64 = (v) => Math.max(64, Math.round(v / 64) * 64);
 
 // ------------------------------------------------------------------ Anlas estimate (NovelAI frontend formula)
 
-export function estimateAnlas({ width, height, steps, isOpus = false, strength = 1, upscaledEnhance = false, preciseRefs = 0, vibes = 0, medium = false }) {
+export function estimateAnlas({ width, height, steps, isOpus = false, strength = 1, upscaledEnhance = false, preciseRefs = 0, vibes = 0, medium = false, v5 = false }) {
   const area = Math.max(1, width) * Math.max(1, height);
   // Medium effort: the unrounded 23-step price divided by 1.75 (per NovelAI's client).
   let raw = 2.951823174884865e-6 * area + 5.753298233447344e-7 * area * (medium ? 23 : steps);
-  if (medium) raw = raw / 1.75;
-  let per = Math.max(Math.ceil(Math.ceil(raw) * strength * (upscaledEnhance ? 1.46 : 1)), 2);
+  raw = medium ? raw / 1.75 : Math.ceil(raw);
+  // V5 costs 1.5× (NovelAI's web client). Enhance "Max" uses NAIWeaver's factor fitted to live V5 charges.
+  const factor = upscaledEnhance ? 1.46 : v5 ? 1.5 : 1;
+  let per = Math.max(Math.ceil(raw * strength * factor), 2);
   const free = isOpus && !upscaledEnhance && area <= 1048576 && steps <= 28;
   const base = free ? 0 : per;
   return { total: base + preciseRefs * 5 + Math.max(0, vibes - 4) * 2, base, free, per };
+}
+
+/**
+ * Director Tools (augment-image), as NovelAI's web client prices them (via novelai-python): the image is
+ * scaled into 1–3 MP and priced as a 28-step generation, free on Opus at ≤ 1 MP; background removal is
+ * 3× that + 5 and never free.
+ */
+export function estimateToolAnlas(tool, width, height, isOpus = false) {
+  let w = width, h = height;
+  if (w * h > MAX_PIXELS) { const f = Math.sqrt(MAX_PIXELS / (w * h)); w = Math.floor(w * f); h = Math.floor(h * f); }
+  if (w * h < 1048576) { const f = Math.sqrt(1048576 / (w * h)); w = Math.floor(w * f); h = Math.floor(h * f); }
+  const area = w * h, bg = tool === 'bg-removal';
+  const price = Math.max(Math.ceil(2.951823174884865e-6 * area + 5.753298233447344e-7 * area * 28), 2);
+  if (bg) return 3 * price + 5;
+  return isOpus && area <= 1048576 ? 0 : price;
 }

@@ -310,8 +310,8 @@ export function buildSidebar(root) {
     if (p.prompt != null || p.reload) syncTextNote();
     updateCost();
   });
-  events.on('settings', (p) => { if (p.showCurated != null) syncModel(); });
-  events.on('base', () => { renderBase(); updateCost(); });
+  events.on('settings', (p) => { if (p.showCurated != null) syncModel(); if (p.v5InpaintIgnoreRefs != null) { syncEffortNote(); syncModel(); updateCost(); } });
+  events.on('base', () => { renderBase(); syncEffortNote(); updateCost(); });
   events.on('subscription', () => { updateCost(); syncUsage(); });
   events.on('running', (on) => {
     genBtn.disabled = on; cancelBtn.classList.toggle('hidden', !on); progress.classList.toggle('hidden', !on);

@@ -70,7 +70,7 @@ export function dropZone(el, onFiles) {
     e.preventDefault(); el.classList.remove('over');
     const hid = e.dataTransfer.getData('application/x-ndws-history');
     if (hid) { onFiles(null, hid); return; }
-    const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'));
+    const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/') || /\.naiv4vibe(bundle)?$/i.test(f.name));
     if (files.length) onFiles(files);
   });
 }

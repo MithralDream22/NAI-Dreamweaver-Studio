@@ -72,7 +72,7 @@ export function buildBody(job) {
     return { char_caption: cap, centers: [center(c.center)] };
   });
 
-  const sendDirector = caps.characterReference && (action !== 'infill' || caps.characterReferenceInfill) && job.director?.images?.length > 0;
+  const sendDirector = caps.characterReference && (action !== 'infill' || caps.characterReferenceInfill || job.refsInfill) && job.director?.images?.length > 0;
   const sendVibes = model.caps.vibeTransfer && caps.vibeTransfer && !sendDirector && job.vibes?.images?.length > 0;
   const inpaintStrength = action === 'infill' ? Math.round((job.strength ?? 1) * 100) / 100 : null;
 

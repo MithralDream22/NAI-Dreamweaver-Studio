@@ -220,6 +220,47 @@ function stepSize(dir) {
   ts.size = clamp(ts.size + dir * f, 1, 400); saveTs(); E.refreshOptions(); E.requestDraw();
 }
 
+/** Is the 8×8 block preview on? Brush hovers follow it too. */
+export const blocksView = () => !!view.blocks;
+/**
+ * Outline of the 8×8 blocks a round brush of `size` at image point (x, y) would switch on —
+ * any touched block counts, as when NovelAI receives the mask.
+ */
+export function drawBlockCursor(ctx, E, x, y, size, color, dashed = false) {
+  const r = Math.max(0.5, size / 2), B = 8;
+  const W = E.doc?.w ?? Infinity, H = E.doc?.h ?? Infinity;
+  const c0 = Math.max(0, Math.floor((x - r) / B)), c1 = Math.min(Math.ceil(W / B) - 1, Math.floor((x + r) / B));
+  const r0 = Math.max(0, Math.floor((y - r) / B)), r1 = Math.min(Math.ceil(H / B) - 1, Math.floor((y + r) / B));
+  if (c1 < c0 || r1 < r0) return;
+  const on = new Set();
+  for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+    const nx = clamp(x, i * B, i * B + B), ny = clamp(y, j * B, j * B + B);   // nearest point of the block
+    if ((nx - x) ** 2 + (ny - y) ** 2 < r * r) on.add(i + ',' + j);
+  }
+  if (!on.size) on.add(Math.floor(x / B) + ',' + Math.floor(y / B));
+  const rect = E.viewRect();
+  const pt = (ix, iy) => { const p = E.toScreen(ix, iy); return [p.x - rect.left, p.y - rect.top]; };
+  ctx.save();
+  ctx.beginPath();
+  for (const k of on) {
+    const [i, j] = k.split(',').map(Number), X = i * B, Y = j * B;
+    const edge = (ax, ay, bx, by) => { const a = pt(ax, ay), b = pt(bx, by); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); };
+    if (!on.has(i + ',' + (j - 1))) edge(X, Y, X + B, Y);
+    if (!on.has(i + ',' + (j + 1))) edge(X, Y + B, X + B, Y + B);
+    if (!on.has((i - 1) + ',' + j)) edge(X, Y, X, Y + B);
+    if (!on.has((i + 1) + ',' + j)) edge(X + B, Y, X + B, Y + B);
+  }
+  ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+  if (dashed) ctx.setLineDash([4, 3]);
+  ctx.stroke();
+  // faint centre ring so the actual brush stays visible
+  const s = pt(x, y);
+  ctx.setLineDash([]); ctx.globalAlpha = 0.45; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(s[0], s[1], Math.max(1.5, r * E.view.zoom), 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
 export const maskTool = {
   id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: 'none',
   help: 'Paint the area NovelAI should redraw. X switches pen ⇄ eraser (E eraser, P pen), [ ] size, Shift+click for straight lines, the pen\'s eraser end erases. H shows the mask with other tools; Q goes back to the previous tool.',
@@ -277,6 +318,7 @@ export const maskTool = {
   },
   drawScreen(ctx) {
     if (!hover) return;
+    if (view.blocks) { drawBlockCursor(ctx, E, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser'); return; }
     const s = E.toScreen(hover.x, hover.y), r = E.viewRect();
     const cx = s.x - r.left, cy = s.y - r.top, rad = Math.max(1.5, (ts.size * E.view.zoom) / 2);
     ctx.save();

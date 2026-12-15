@@ -5,6 +5,7 @@
 import { h, toast, clamp, makeCanvas, hexToRgb, rgbToHex, lsGet, lsSet, debounce } from '../util.js';
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
 import { captureRect, clampRect } from './editor.js';
+import { blocksView, drawBlockCursor } from './mask.js';
 
 const DEFAULT_PRESETS = {
   taper: { id: 'taper', name: 'Taper Pen', icon: '🖋️', kind: 'brush', tip: 'taper', size: 10, hardness: 0.9, opacity: 1, stabilizer: 4, blend: 'source-over', pressureSize: true, pressureOpacity: false },
@@ -327,6 +328,8 @@ export const brushTool = {
     ctx.save();
     if (p.kind === 'fill' || p.kind === 'picker' || E.keys.alt) {
       ctx.strokeStyle = '#000'; ctx.lineWidth = 3; cross(ctx, cx, cy); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; cross(ctx, cx, cy);
+    } else if (brushState.autoMask && blocksView()) {
+      drawBlockCursor(ctx, E, hover.x, hover.y, p.size, '#fff');   // "Also mask": show the blocks it will mask
     } else {
       const rad = Math.max(1.5, (p.size * E.view.zoom) / 2);
       ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);

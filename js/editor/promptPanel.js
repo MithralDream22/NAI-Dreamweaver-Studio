@@ -71,7 +71,7 @@ export function buildPromptPanel({ onGenerate, onPositions, getDoc, getPlan }) {
     const hasMask = doc ? gen.maskHasContent(doc.mask) : false;
     const plan = getPlan?.();
     genLabel.textContent = (hasMask ? '✨ Inpaint' : '✨ Img2Img') + (plan ? (plan.mode === 'focus' ? ' 🎯' : ' 🧵') : '');
-    const est = gen.costEstimate(plan ? { genSize: { w: plan.gw, h: plan.gh } } : { canvas: doc ? { width: doc.w, height: doc.h } : null });
+    const est = gen.costEstimate(plan ? { genSize: { w: plan.gw, h: plan.gh }, inpaint: hasMask } : { canvas: doc ? { width: doc.w, height: doc.h } : null, inpaint: hasMask });
     costEl.textContent = gen.costLabel(est);
   }
 

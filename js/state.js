@@ -20,7 +20,7 @@ const settings = {
   // canvas
   penOnly: false, wheelZoom: true,
   // generation
-  autoDownload: false, askWhereToSave: false, keepMaskAfterInpaint: false, historyLimit: 1500,
+  autoDownload: false, askWhereToSave: false, v5InpaintIgnoreRefs: true, keepMaskAfterInpaint: false, historyLimit: 1500,
   layoutHistoryRight: true,
 };
 

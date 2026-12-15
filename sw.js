@@ -1,5 +1,5 @@
 // Offline cache for the app shell and bundled data. API calls always go to the network.
-const CACHE = 'ndws-v1.2';
+const CACHE = 'ndws-v1.6';
 self.addEventListener('install', (e) => { self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

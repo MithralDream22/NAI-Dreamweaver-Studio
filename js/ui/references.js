@@ -1,7 +1,7 @@
 // Vibe Transfer (two-column grid with ± buttons, from the "Vibe Transfer two-column grid" userscript)
 // and Precise Reference.
 
-import { h, clear, clamp, pickFiles, toast, promptDialog, uid, modal, popupMenu, confirmDialog } from '../util.js';
+import { h, clear, clamp, pickFiles, toast, promptDialog, uid, modal, popupMenu, confirmDialog, base64ToBlob } from '../util.js';
 import { state, events, touchGen } from '../state.js';
 import { modelByKey } from '../api/models.js';
 import { addAsset, getAsset } from '../generate.js';
@@ -91,13 +91,119 @@ async function filesFromDrop(files, historyId) {
   return files || [];
 }
 
+// ------------------------------------------------------------------ NovelAI vibe files (.naiv4vibe / .naiv4vibebundle)
+// Exported from NovelAI's site. Each vibe carries its image plus the encodings NovelAI already made
+// (per model and Information Extracted value), which are kept so using them costs no Anlas.
+
+export const isVibeFile = (f) => /\.naiv4vibe(bundle)?$/i.test(f?.name || '');
+// NovelAI's encoding keys → model ids
+const ENC_MODEL = {
+  'v4full': 'nai-diffusion-4-full', 'v4curated': 'nai-diffusion-4-curated-preview',
+  'v4-5full': 'nai-diffusion-4-5-full', 'v4-5curated': 'nai-diffusion-4-5-curated',
+  'v5full': 'nai-diffusion-5-full', 'v5curated': 'nai-diffusion-5-curated',
+};
+const encModel = (k) => ENC_MODEL[k] || (/^v[\d-]+(full|curated)$/.test(k) ? `nai-diffusion-${k.replace(/(full|curated)$/, '').slice(1)}-${k.endsWith('curated') ? 'curated' : 'full'}` : null);
+
+async function parseVibeFile(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { throw new Error(`${file.name} is not a NovelAI vibe file.`); }
+  const list = data.identifier === 'novelai-vibe-transfer-bundle' ? data.vibes || [] : data.identifier === 'novelai-vibe-transfer' ? [data] : null;
+  if (!list) throw new Error(`${file.name} is not a NovelAI vibe file.`);
+  return list.map((v) => {
+    const encodings = {}, infos = new Set();
+    for (const [k, byHash] of Object.entries(v.encodings || {})) {
+      const mid = encModel(k);
+      if (!mid) continue;
+      for (const e of Object.values(byHash || {})) {
+        const ie = +(e?.params?.information_extracted ?? 1);
+        if (e?.encoding) { encodings[`${mid}:${ie.toFixed(2)}`] = e.encoding; infos.add(ie); }
+      }
+    }
+    const imp = v.importInfo || {};
+    let info = imp.information_extracted != null ? +imp.information_extracted : infos.size ? [...infos][0] : 1;
+    // Prefer an Information Extracted value NovelAI already encoded for the selected model (free to use)
+    const mid = modelByKey(state.gen.modelKey).id;
+    const ready = Object.keys(encodings).filter((k) => k.startsWith(mid + ':')).map((k) => +k.split(':').pop());
+    if (ready.length && !ready.some((x) => Math.abs(x - info) < 0.005)) info = ready.reduce((a, b) => (Math.abs(b - info) < Math.abs(a - info) ? b : a));
+    const image = v.image ? (String(v.image).startsWith('data:') ? v.image : 'data:image/png;base64,' + v.image) : v.thumbnail || null;
+    return { name: (v.name || file.name.replace(/\.[^.]+$/, '')).slice(0, 60), image, thumb: v.thumbnail || image, encodings,
+      strength: clamp(imp.strength != null ? +imp.strength : 0.6, -1, 1), info: clamp(info, 0.01, 1), source: file.name, nEnc: Object.keys(encodings).length };
+  }).filter((v) => v.image);
+}
+
+const dataUrlBlob = (u) => { const [head, b64] = u.split(','); return base64ToBlob(b64, (head.match(/data:([^;]+)/) || [])[1] || 'image/png'); };
+
+/** Show the vibes in NovelAI vibe files and let the user pick which to import. */
+export async function importVibeFiles(files) {
+  const vibes = [];
+  for (const f of files) {
+    try { vibes.push(...await parseVibeFile(f)); } catch (e) { toast(e.message, { kind: 'error' }); }
+  }
+  if (!vibes.length) { toast('No vibes found in that file.'); return; }
+  const picks = vibes.map(() => true);
+  let toCurrent = true, toLibrary = true;
+  const count = h('span.small.muted');
+  const importBtn = h('button.btn.primary');
+  const sync = () => {
+    const n = picks.filter(Boolean).length;
+    count.textContent = `${n} of ${vibes.length} selected`;
+    importBtn.textContent = n ? `Import ${n}` : 'Import';
+    importBtn.disabled = !n || (!toCurrent && !toLibrary);
+  };
+  const boxes = [];
+  const grid = h('div.lib-grid', vibes.map((v, i) => {
+    const cb = h('input', { type: 'checkbox', checked: true });
+    boxes.push(cb);
+    cb.addEventListener('change', () => { picks[i] = cb.checked; card.classList.toggle('off', !cb.checked); sync(); });
+    const card = h('label.lib-card.vibe-pick', h('img', { src: v.thumb, alt: '' }),
+      h('div.row', cb, h('div.lib-name', v.name)),
+      h('div.small.muted', `Info ${v.info.toFixed(2)} · Str ${v.strength.toFixed(2)}`),
+      h('div.small.muted', { title: 'Encodings made by NovelAI come along, so using them costs nothing. Another Info value or model is encoded once for 2 Anlas.' },
+        v.nEnc ? `${v.nEnc} ready encoding${v.nEnc > 1 ? 's' : ''} · free to use` : 'Not encoded yet · 2 Anlas on first use'));
+    return card;
+  }));
+  const all = (on) => boxes.forEach((cb, i) => { cb.checked = on; picks[i] = on; cb.closest('.lib-card').classList.toggle('off', !on); sync(); });
+  const m = modal(`Import vibes (${vibes.length})`, [
+    h('div.row.wrap',
+      h('button.btn.small', { on: { click: () => all(true) } }, 'Select all'),
+      h('button.btn.small', { on: { click: () => all(false) } }, 'Select none'), h('span.grow'), count),
+    grid,
+    h('div.row.wrap',
+      switchEl('Add to current vibes', toCurrent, (v) => { toCurrent = v; sync(); }),
+      switchEl('Save to the vibe library', toLibrary, (v) => { toLibrary = v; sync(); })),
+  ], { wide: true, footer: [h('button.btn', { on: { click: () => m.close() } }, 'Cancel'), importBtn] });
+  importBtn.addEventListener('click', async () => {
+    importBtn.disabled = true;
+    const lib = toLibrary ? await libList('vibe') : null;
+    let n = 0;
+    for (let i = 0; i < vibes.length; i++) {
+      if (!picks[i]) continue;
+      const v = vibes[i];
+      try {
+        const a = await addAsset(dataUrlBlob(v.image), 'vibe');
+        Object.assign(a.encodings, v.encodings);
+        await db.put('assets', a);
+        const item = { assetId: a.id, name: v.name, strength: +v.strength.toFixed(2), info: +v.info.toFixed(2) };
+        if (toCurrent) state.gen.vibes.push({ id: uid(), ...item, enabled: true });
+        if (lib) lib.unshift({ id: uid(), labels: [v.source.replace(/\.[^.]+$/, '')], created: Date.now(), ...item });
+        n++;
+      } catch (e) { toast(`${v.name}: ${e.message || e}`, { kind: 'error' }); }
+    }
+    if (lib) await libSave('vibe', lib);
+    if (toCurrent) { touchGen('vibes'); events.emit('gen', { reload: true }); }
+    m.close();
+    toast(`Imported ${n} vibe${n === 1 ? '' : 's'}${toLibrary ? ' (saved to the library)' : ''}.`, { kind: 'ok' });
+  });
+  sync();
+}
+
 // ------------------------------------------------------------------ vibe transfer
 
 export function vibesPanel(sectionEl) {
   const root = h('div.col');
   const note = h('div.small.muted');
   const grid = h('div.vgrid');
-  const drop = h('div.drop-hint', { on: { click: async () => add(await pickFiles('image/*', true)) } }, 'Drop images here or click to add vibes');
+  const drop = h('div.drop-hint', { title: 'Images, or NovelAI vibe files (.naiv4vibe / .naiv4vibebundle)', on: { click: async () => add(await pickFiles('image/*,.naiv4vibe,.naiv4vibebundle', true)) } }, 'Drop images or .naiv4vibe files here, or click to add vibes');
   dropZone(drop, async (files, hid) => add(await filesFromDrop(files, hid)));
   const libBtn = h('button.btn.small', { on: { click: () => openLibrary('vibe') } }, '📚 Library');
   root.append(note, grid, h('div.row', h('div.grow', drop), libBtn));
@@ -106,6 +212,10 @@ export function vibesPanel(sectionEl) {
   events.on('library', (k) => { if (k === 'vibe') refreshSaved(); });
 
   async function add(blobs) {
+    const vf = blobs.filter(isVibeFile);
+    if (vf.length) importVibeFiles(vf);
+    blobs = blobs.filter((b) => !isVibeFile(b));
+    if (!blobs.length) return;
     for (const b of blobs) {
       const a = await addAsset(b, 'vibe');
       state.gen.vibes.push({ id: uid(), assetId: a.id, name: (b.name || 'Vibe').replace(/\.[^.]+$/, '').slice(0, 40), strength: 0.6, info: 1, enabled: true });
@@ -167,6 +277,10 @@ export function refsPanel(sectionEl) {
   events.on('library', (k) => { if (k === 'ref') refreshSaved(); });
 
   async function add(blobs) {
+    const vf = blobs.filter(isVibeFile);
+    if (vf.length) importVibeFiles(vf);
+    blobs = blobs.filter((b) => !isVibeFile(b));
+    if (!blobs.length) return;
     for (const b of blobs) {
       const a = await addAsset(b, 'ref');
       state.gen.refs.push({ id: uid(), assetId: a.id, type: 'character', strength: 0.6, fidelity: 1, preferOutfit: null, enabled: true });

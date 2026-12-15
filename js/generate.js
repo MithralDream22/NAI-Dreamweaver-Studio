@@ -25,8 +25,13 @@ export const base = {
 };
 export function setBase(canvas, { mask = null, sourceId = null, meta = null } = {}) {
   base.canvas = canvas; base.mask = mask; base.sourceId = sourceId; base.meta = meta;
+  baseMaskOn = maskHasContent(mask);
   events.emit('base');
 }
+// Is the next generation an inpaint? The canvas editor reports its own mask while it is open.
+let baseMaskOn = false, inpaintCtx = null;
+export const setInpaintContext = (v) => { inpaintCtx = v; };
+const inpaintNow = () => (inpaintCtx ?? baseMaskOn);
 export function clearBase() { setBase(null); }
 export function maskHasContent(mask) {
   if (!mask) return false;
@@ -181,6 +186,45 @@ export function withoutTextTags(list) {
 }
 
 /**
+ * Reuse helper: find the model's quality tags / UC preset inside a full prompt and UC (as stored in
+ * NovelAI images or typed by hand), take them out and report which presets to switch on instead.
+ * Tags match regardless of order, spacing, case or underscores; text tags may be missing (they are
+ * dropped automatically when the prompt asks for text).
+ */
+export function matchPresets(model, prompt, uc) {
+  const norm = (t) => t.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
+  const split = (str) => String(str || '').split(',').map((t) => t.trim()).filter(Boolean);
+  // remove every tag of `tags` from `list` (one occurrence each, from the end); null if one is missing
+  const take = (list, tags) => {
+    const out = [...list];
+    for (const t of tags) {
+      let i = -1;
+      for (let j = out.length - 1; j >= 0; j--) if (norm(out[j]) === norm(t)) { i = j; break; }
+      if (i < 0) return null;
+      out.splice(i, 1);
+    }
+    return out;
+  };
+  const variants = (text) => { const all = split(text), noText = split(withoutTextTags(text)); return noText.length && noText.length !== all.length ? [all, noText] : [all]; };
+  const res = { prompt, uc };
+  let p = split(prompt);
+  // quality tags (prefer the longest match)
+  for (const q of [...(model.quality || [])].sort((a, b) => split(b.suffix).length - split(a.suffix).length)) {
+    const hit = variants(q.suffix).map((tags) => tags.length && take(p, tags)).find(Boolean);
+    if (hit) { p = hit; res.quality = true; res.qualityId = q.id; break; }
+  }
+  if (p.length && /^fur dataset$/i.test(norm(p[0]))) { p.shift(); res.furry = true; }
+  let u = split(uc);
+  for (const pr of [...(model.uc || [])].filter((x) => x.text).sort((a, b) => split(b.text).length - split(a.text).length)) {
+    const hit = variants(pr.text).map((tags) => take(u, tags)).find(Boolean);
+    if (hit) { u = hit; res.ucPreset = pr.id; break; }
+  }
+  if (res.quality || res.furry) res.prompt = p.join(', ');
+  if (res.ucPreset) res.uc = u.join(', ');
+  return res;
+}
+
+/**
  * Final base prompt / UC strings: furry prefix, quality tags, UC preset, and text-aware filtering.
  * raw = {prompt, uc} already expanded (styles, wildcards).
  */
@@ -200,7 +244,7 @@ export function assemble(model, raw, { quality = true, qualityId = 'standard', u
 export function promptParts(g = state.gen, opts = {}) {
   const model = modelByKey(g.modelKey);
   // Medium effort can't be combined with Precise Reference: generate those at High effort
-  const medium = model.effort && g.effort === 'medium' && !prActive(g, model);
+  const medium = model.effort && g.effort === 'medium' && !prActive(g, model, opts.inpaint);
   const raw = resolvePrompts(g, opts);
   const a = assemble(model, raw, { quality: g.quality, qualityId: g.qualityId, ucPresetId: g.ucPreset, medium, furry: g.furry });
   return { model, ...a, medium, raw };
@@ -217,12 +261,16 @@ export function activeCharacters(g = state.gen, resolved = null) {
   return { chars: chars.map((c) => ({ prompt: text(c).prompt, uc: text(c).uc, center: { x: c.x, y: c.y } })), interactions };
 }
 
-/** Any Precise Reference switched on (and supported by the model)? */
-export function prActive(g = state.gen, model = modelByKey(g.modelKey)) {
-  return !!model.caps.characterReference && g.refs.some((r) => r.enabled);
+/** Does this model take Precise Reference while inpainting? V5 inpainting doesn't (yet): by default
+ *  references are left out there; Settings can send them anyway once NovelAI supports it. */
+export const refsWhileInpainting = (model) => model.caps.characterReferenceInfill || (model.family === 'v5' && !state.settings.v5InpaintIgnoreRefs);
+/** Will Precise References be sent with the next generation? */
+export function prActive(g = state.gen, model = modelByKey(g.modelKey), inpaint = inpaintNow()) {
+  if (!model.caps.characterReference || !g.refs.some((r) => r.enabled)) return false;
+  return !inpaint || refsWhileInpainting(model);
 }
 /** True when V5 Medium effort is selected but Precise Reference forces High. */
-export const effortForcedHigh = (g = state.gen) => { const m = modelByKey(g.modelKey); return !!m.effort && g.effort === 'medium' && prActive(g, m); };
+export const effortForcedHigh = (g = state.gen, inpaint = inpaintNow()) => { const m = modelByKey(g.modelKey); return !!m.effort && g.effort === 'medium' && prActive(g, m, inpaint); };
 
 /** Button text for a cost estimate: the V5 allowance does not cover Precise Reference / extra vibes. */
 export function costLabel(est, allowance = 'V5 allowance') {
@@ -235,7 +283,7 @@ export function randomSeed() { return Math.floor(Math.random() * 4294967295); }
 
 export function costEstimate(opts = {}) {
   const g = state.gen;
-  const { model, medium } = promptParts(g, { dry: true });
+  const { model, medium } = promptParts(g, { dry: true, inpaint: opts.inpaint ?? inpaintNow() });
   const sub = lastSubscription;
   let w = g.width, h = g.height, strength = 1;
   const src = opts.canvas || base.canvas;
@@ -245,9 +293,10 @@ export function costEstimate(opts = {}) {
     if (plan) { w = plan.gw; h = plan.gh; } else { w = snap64(src.width); h = snap64(src.height); }
     strength = g.i2i.strength;
   }
-  const refs = model.caps.characterReference ? g.refs.filter((r) => r.enabled).length : 0;
-  const vibes = model.caps.vibeTransfer && !refs ? g.vibes.filter((v) => v.enabled).length : 0;
-  const est = estimateAnlas({ width: w, height: h, steps: medium ? 14 : g.steps, isOpus: !!sub?.isOpus, strength, preciseRefs: refs, vibes, medium });
+  const inpaint = opts.inpaint ?? inpaintNow();
+  const refs = prActive(g, model, inpaint) ? g.refs.filter((r) => r.enabled).length : 0;
+  const vibes = model.caps.vibeTransfer && !refs && !inpaint ? g.vibes.filter((v) => v.enabled).length : 0;
+  const est = estimateAnlas({ width: w, height: h, steps: medium ? 14 : g.steps, isOpus: !!sub?.isOpus, strength, preciseRefs: refs, vibes, medium, v5: model.family === 'v5' });
   if (model.caps.opusUsageLimit && sub?.isOpus && est.free) est.v5Usage = true;
   return est;
 }
@@ -340,7 +389,7 @@ export async function generate(opts = {}) {
   events.emit('running', true);
   try {
     const job = {
-      modelKey: g.modelKey, effort: effortForcedHigh(g) ? 'high' : g.effort, action,
+      modelKey: g.modelKey, effort: effortForcedHigh(g, action === 'infill') ? 'high' : g.effort, action,
       prompt: parts.prompt, uc: parts.uc, ucPresetText: parts.ucPresetText,
       width, height, seed, steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule,
       cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus, transparent: g.transparent,
@@ -349,7 +398,8 @@ export async function generate(opts = {}) {
       image, mask, strength: action === 'generate' ? undefined : g.i2i.strength, noise: g.i2i.noise, colorCorrect: g.i2i.colorCorrect,
       ...opts.extra,
     };
-    job.director = action === 'infill' && !model.caps.characterReferenceInfill ? null : await directorPayload(model);
+    job.director = action === 'infill' && !refsWhileInpainting(model) ? null : await directorPayload(model);
+    if (job.director && action === 'infill') job.refsInfill = true;
     if (!job.director) job.vibes = await vibePayload(model, ac.signal);
     const body = buildBody(job);
     let blob = await nai.generateImage(body, ac.signal);
@@ -360,7 +410,7 @@ export async function generate(opts = {}) {
       region = { plan, patch: out.patch };
     }
     const rec = await saveResult(blob, {
-      kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: effortForcedHigh(g) ? 'high' : g.effort, seed,
+      kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: effortForcedHigh(g, action === 'infill') ? 'high' : g.effort, seed,
       prompt: g.prompt, uc: g.uc, quality: g.quality, ucPreset: g.ucPreset, furry: g.furry,
       resolved: { prompt: parts.raw.prompt, uc: parts.raw.uc, characters: Object.fromEntries(parts.raw.chars) }, styles: parts.raw.styles,
       characters: g.characters.map((c) => ({ ...c })), interactions: g.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] })),
