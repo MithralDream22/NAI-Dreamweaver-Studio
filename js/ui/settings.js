@@ -1,4 +1,5 @@
 // Settings dialog.
+import { folderLabel, chooseFolder, resetFolder, canPickFolder } from '../downloads.js';
 import { h, clear, modal, toast, confirmDialog, downloadBlob, pickFiles, lsGet } from '../util.js';
 import { state, setSettings, events, saveAll } from '../state.js';
 import { THEMES, activeTheme, pickTheme, drawBackdrop, applyTheme } from '../themes.js';
@@ -6,6 +7,23 @@ import { switchEl, slider, seg } from './widgets.js';
 import { refreshEditors } from './promptEditor.js';
 import * as gen from '../generate.js';
 import * as db from '../db.js';
+
+function downloadsSection() {
+  const s = state.settings;
+  const where = h('b.ellipsis', '…');
+  const resetBtn = h('button.btn.small.hidden', { title: 'Back to the default folder', on: { click: async () => { await resetFolder(); refresh(); } } }, '↺ Default');
+  async function refresh() { const f = await folderLabel(); where.textContent = f.label; where.title = f.label; resetBtn.classList.toggle('hidden', !f.custom); }
+  refresh();
+  return h('div.col',
+    h('div.row', h('span.small.muted', 'Folder'), where),
+    h('div.row.wrap',
+      canPickFolder() ? h('button.btn.small', { on: { click: async () => { if (await chooseFolder()) refresh(); } } }, '📁 Choose folder…') : h('span.small.muted', 'This browser saves into its own download folder.'),
+      resetBtn,
+      window.desktop ? h('button.btn.small', { on: { click: () => window.desktop.openImagesFolder() } }, '📂 Open') : null),
+    h('p.small.muted', 'Every ⬇️ download, export and project save goes straight into this folder; existing files are never overwritten.' + (window.desktop ? '' : ' In the browser, Chrome and Edge may ask once per session to allow writing there.')),
+    switchEl('Ask where to save each time', s.askWhereToSave, (v) => setSettings({ askWhereToSave: v })),
+    switchEl('Also save every new image automatically', s.autoDownload, (v) => setSettings({ autoDownload: v })));
+}
 
 export function openSettings() {
   const s = state.settings;
@@ -64,9 +82,8 @@ export function openSettings() {
     sec('Canvas',
       switchEl('Pen only: the mouse and fingers pan instead of painting', s.penOnly, (v) => setSettings({ penOnly: v })),
       switchEl('Mouse wheel zooms', s.wheelZoom, (v) => setSettings({ wheelZoom: v }))),
+    sec('Downloads', downloadsSection()),
     sec('History',
-      switchEl(window.desktop ? 'Save every new image to Pictures › NAI Dreamweaver Studio' : 'Download every new image automatically', s.autoDownload, (v) => setSettings({ autoDownload: v })),
-      window.desktop ? h('button.btn.small', { on: { click: () => window.desktop.openImagesFolder() } }, '📂 Open images folder') : null,
       slider('Keep up to', 100, 5000, 100, s.historyLimit, (v) => setSettings({ historyLimit: v }), { title: 'Older images are removed (favourites are kept)' }),
       h('div.row',
         h('button.btn.small', { on: { click: exportSettings } }, '⤓ Export settings & chunks'),

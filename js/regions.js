@@ -1,0 +1,165 @@
+// Partial-image generation for Img2Img / Inpaint:
+//  * Focused Inpaint — only a chosen area is sent, scaled to ≤ 1 MP (free with Opus) or ≤ 3 MP for more
+//    detail; the result is scaled back and blended in through the mask, the rest of the image is untouched.
+//  * Re-Stitcher — for images larger than NovelAI accepts: instead of shrinking the whole picture, the
+//    biggest window NovelAI can take is cut out at full resolution, generated, and stitched back into the
+//    untouched remainder, so the image keeps its full size and sharpness.
+
+import { MAX_PIXELS, snap64 } from './api/models.js';
+import { makeCanvas, resizeCanvas, clamp } from './util.js';
+
+export const FREE_PIXELS = 1048576;
+const MAX_SIDE = 4096;
+const floor64 = (v) => Math.max(64, Math.floor(v / 64) * 64);
+
+/** True when NovelAI would otherwise get a shrunken copy of this image. */
+export const needsStitch = (w, h) => snap64(w) * snap64(h) > MAX_PIXELS || snap64(w) > MAX_SIDE || snap64(h) > MAX_SIDE;
+/** The size a whole image is shrunk to when it is sent without the Re-Stitcher. */
+export function shrunkSize(w, h) {
+  let W = snap64(w), H = snap64(h);
+  if (W * H > MAX_PIXELS) { const s = Math.sqrt(MAX_PIXELS / (W * H)); W = snap64(W * s - 32); H = snap64(H * s - 32); }
+  return { w: W, h: H };
+}
+
+/** Bounding box of the painted part of a mask (alpha), or null. */
+export function maskBBox(mask) {
+  if (!mask) return null;
+  const W = mask.width, H = mask.height;
+  const d = mask.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) {
+    const row = y * W * 4;
+    for (let x = 0; x < W; x++) if (d[row + x * 4 + 3] > 20) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
+const pad = (r, p) => ({ x: r.x - p, y: r.y - p, w: r.w + p * 2, h: r.h + p * 2 });
+const contains = (a, b) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
+const union = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; };
+function clampTo(r, W, H, min = 64) {
+  let w = clamp(Math.round(r.w), Math.min(min, W), W), h = clamp(Math.round(r.h), Math.min(min, H), H);
+  let x = Math.round(r.x + (r.w - w) / 2), y = Math.round(r.y + (r.h - h) / 2);
+  x = clamp(x, 0, W - w); y = clamp(y, 0, H - h);
+  return { x, y, w, h };
+}
+
+/** A sensible focus area: the mask with generous context around it (or the middle of the image). */
+export function defaultFocus(bbox, W, H) {
+  if (!bbox) { const s = Math.round(Math.min(W, H) * 0.5); return clampTo({ x: (W - s) / 2, y: (H - s) / 2, w: s, h: s }, W, H); }
+  const p = Math.max(96, Math.round(Math.max(bbox.w, bbox.h) * 0.45));
+  const r = pad(bbox, p);
+  const side = Math.max(r.w, r.h, 384);
+  return clampTo({ x: r.x + (r.w - side) / 2, y: r.y + (r.h - side) / 2, w: side, h: side }, W, H);
+}
+
+/** Largest window (multiples of 64, ≤ NovelAI's limit) that fits the image and can hold minW×minH. */
+export function stitchWindowSize(W, H, minW = 0, minH = 0) {
+  let best = null;
+  for (let gw = 64; gw <= Math.min(Math.floor(W / 64) * 64, MAX_SIDE); gw += 64) {
+    const gh = Math.min(Math.floor(H / 64) * 64, Math.floor(MAX_PIXELS / gw / 64) * 64, MAX_SIDE);
+    if (gh < 64 || gw < minW || gh < minH) continue;
+    const area = gw * gh, ar = Math.abs(Math.log(gw / gh / (W / H)));
+    if (!best || area > best.area || (area === best.area && ar < best.ar)) best = { w: gw, h: gh, area, ar };
+  }
+  return best;
+}
+
+/**
+ * Work out what to send. req = {mode: 'focus'|'stitch', rect?}; returns
+ * {mode, rect (in image pixels), gw, gh (what NovelAI gets), scale, grown?, moved?, fallback?}.
+ */
+export function planRegion(req, W, H, bbox, { focusMax = FREE_PIXELS } = {}) {
+  if (req.mode === 'focus') {
+    let r = req.rect ? { ...req.rect } : defaultFocus(bbox, W, H);
+    let grown = false;
+    if (bbox && !contains(r, bbox)) { r = union(r, pad(bbox, 8)); grown = true; }
+    r = clampTo(r, W, H);
+    const k = Math.sqrt(Math.min(focusMax, MAX_PIXELS) / (r.w * r.h));
+    let gw = Math.min(floor64(r.w * k), MAX_SIDE), gh = Math.min(floor64(r.h * k), MAX_SIDE);
+    while (gw * gh > focusMax && gw > 64 && gh > 64) { if (gw >= gh) gw -= 64; else gh -= 64; }
+    return { mode: 'focus', rect: r, gw, gh, scale: gw / r.w, grown };
+  }
+  // stitch: the biggest full-resolution window, placed over the mask
+  const size = stitchWindowSize(W, H, bbox ? Math.min(bbox.w, W) : 0, bbox ? Math.min(bbox.h, H) : 0);
+  if (!size) {
+    // the mask is bigger than any window NovelAI accepts: crop around the mask and shrink only that part
+    const r = clampTo(pad(bbox, 32), W, H);
+    const k = Math.sqrt(MAX_PIXELS / (r.w * r.h));
+    return { mode: 'stitch', rect: r, gw: Math.min(floor64(r.w * k), MAX_SIDE), gh: Math.min(floor64(r.h * k), MAX_SIDE), scale: k, fallback: true };
+  }
+  const gw = size.w, gh = size.h;
+  let cx, cy, moved = false;
+  if (req.rect) { cx = req.rect.x + req.rect.w / 2; cy = req.rect.y + req.rect.h / 2; }
+  else if (bbox) { cx = bbox.x + bbox.w / 2; cy = bbox.y + bbox.h / 2; }
+  else { cx = W / 2; cy = H / 2; }
+  let x = clamp(Math.round(cx - gw / 2), 0, W - gw), y = clamp(Math.round(cy - gh / 2), 0, H - gh);
+  if (bbox) {
+    const nx = clamp(x, bbox.x + bbox.w - gw, bbox.x), ny = clamp(y, bbox.y + bbox.h - gh, bbox.y);
+    if (nx !== x || ny !== y) { moved = !!req.rect; x = clamp(nx, 0, W - gw); y = clamp(ny, 0, H - gh); }
+  }
+  return { mode: 'stitch', rect: { x, y, w: gw, h: gh }, gw, gh, scale: 1, moved };
+}
+
+/** Cut the planned area out of the image (and mask) at the size NovelAI gets. */
+export function cropForPlan(plan, canvas, mask) {
+  const { rect: r, gw, gh } = plan;
+  const cut = (src) => {
+    const c = makeCanvas(r.w, r.h);
+    c.getContext('2d').drawImage(src, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    return c.width === gw && c.height === gh ? c : resizeCanvas(c, gw, gh);
+  };
+  return { image: cut(canvas), mask: mask ? cut(mask) : null };
+}
+
+/**
+ * Put NovelAI's result back. Returns {full, patch}: the whole stitched image, and a document-sized layer
+ * holding only the changed part (transparent elsewhere).
+ *  - with a mask: blended through the mask NovelAI actually used (8×8 blocks), softly feathered;
+ *  - without: the whole window, with its inner edges faded into the kept image so the seam disappears.
+ * quantMask = the cropped mask quantised at generation size (white on transparent) or null.
+ */
+export function stitchBack(plan, original, result, quantMask) {
+  const W = original.width, H = original.height, r = plan.rect;
+  const back = result.width === r.w && result.height === r.h ? result : resizeCanvas(result, r.w, r.h);
+  const a = makeCanvas(r.w, r.h), ax = a.getContext('2d');
+  if (quantMask) {
+    const f = Math.max(2, Math.round(3 / Math.min(1, plan.scale || 1)));
+    const m = quantMask.width === r.w && quantMask.height === r.h ? quantMask : resizeCanvas(quantMask, r.w, r.h);
+    ax.drawImage(m, 0, 0);
+    ax.filter = `blur(${f}px)`;
+    ax.drawImage(m, 0, 0);
+    ax.filter = 'none';
+  } else {
+    ax.fillStyle = '#fff'; ax.fillRect(0, 0, r.w, r.h);
+    const F = Math.max(8, Math.round(Math.min(64, r.w / 8, r.h / 8)));
+    ax.globalCompositeOperation = 'destination-out';
+    const ramp = (x0, y0, x1, y1, rx, ry, rw, rh) => {
+      const g = ax.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ax.fillStyle = g; ax.fillRect(rx, ry, rw, rh);
+    };
+    // only edges that meet kept image get faded; edges on the image border stay hard
+    if (r.x > 0) ramp(0, 0, F, 0, 0, 0, F, r.h);
+    if (r.x + r.w < W) ramp(r.w, 0, r.w - F, 0, r.w - F, 0, F, r.h);
+    if (r.y > 0) ramp(0, 0, 0, F, 0, 0, r.w, F);
+    if (r.y + r.h < H) ramp(0, r.h, 0, r.h - F, 0, r.h - F, r.w, F);
+    ax.globalCompositeOperation = 'source-over';
+  }
+  const piece = makeCanvas(r.w, r.h), px = piece.getContext('2d');
+  px.drawImage(back, 0, 0);
+  px.globalCompositeOperation = 'destination-in';
+  px.drawImage(a, 0, 0);
+  const patch = makeCanvas(W, H);
+  patch.getContext('2d').drawImage(piece, r.x, r.y);
+  const full = makeCanvas(W, H), fx = full.getContext('2d');
+  fx.drawImage(original, 0, 0);
+  fx.drawImage(patch, 0, 0);
+  return { full, patch };
+}
+
+/** Character position (0..1 of the whole image) mapped into the cropped area. */
+export const mapCenter = (c, plan, W, H) => ({
+  x: clamp((c.x * W - plan.rect.x) / plan.rect.w, 0, 1),
+  y: clamp((c.y * H - plan.rect.y) / plan.rect.h, 0, 1),
+});

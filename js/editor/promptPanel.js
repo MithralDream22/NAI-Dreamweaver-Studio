@@ -10,8 +10,9 @@ import { slider, switchEl, seg, section } from '../ui/widgets.js';
 import { charactersPanel } from '../ui/characters.js';
 import { openTagLibrary } from '../ui/taglib.js';
 import * as gen from '../generate.js';
+import { areaControls } from './area.js';
 
-export function buildPromptPanel({ onGenerate, onPositions, getDoc }) {
+export function buildPromptPanel({ onGenerate, onPositions, getDoc, getPlan }) {
   const g = state.gen;
   const modelSel = h('select.field.small-field', { title: 'Model' });
   modelSel.addEventListener('change', () => setGen({ modelKey: modelSel.value }, 'editor'));
@@ -56,6 +57,7 @@ export function buildPromptPanel({ onGenerate, onPositions, getDoc }) {
       hasMask
         ? switchEl('Colour correct', i2i.colorCorrect, (v) => { i2i.colorCorrect = v; put(); }, 'Match the colours of the redrawn area to the rest of the image')
         : slider('Noise', 0, 0.99, 0.01, i2i.noise, (v) => { i2i.noise = v; put(); }),
+      ...(doc ? areaControls() : []),
       hasMask ? switchEl('Keep mask after inpaint', state.settings.keepMaskAfterInpaint, (v) => setSettings({ keepMaskAfterInpaint: v })) : h('p.small.muted', 'Paint a mask (🎭 Mask tool, Q) to inpaint only part of the image.'));
   }
 
@@ -67,8 +69,9 @@ export function buildPromptPanel({ onGenerate, onPositions, getDoc }) {
   function updateCost() {
     const doc = getDoc?.();
     const hasMask = doc ? gen.maskHasContent(doc.mask) : false;
-    genLabel.textContent = hasMask ? '✨ Inpaint' : '✨ Img2Img';
-    const est = gen.costEstimate({ canvas: doc ? { width: doc.w, height: doc.h } : null });
+    const plan = getPlan?.();
+    genLabel.textContent = (hasMask ? '✨ Inpaint' : '✨ Img2Img') + (plan ? (plan.mode === 'focus' ? ' 🎯' : ' 🧵') : '');
+    const est = gen.costEstimate(plan ? { genSize: { w: plan.gw, h: plan.gh } } : { canvas: doc ? { width: doc.w, height: doc.h } : null });
     costEl.textContent = est.v5Usage ? ' · V5 allowance' : est.total === 0 ? ' · free' : ` · ${est.total} Anlas`;
   }
 
@@ -103,11 +106,13 @@ export function buildPromptPanel({ onGenerate, onPositions, getDoc }) {
       maskState = null;
       this.update();
     },
+    refreshArea() { renderI2i(); updateCost(); },
     /** Call when the mask or document changes. */
     update() {
       const doc = getDoc?.();
       const has = doc ? gen.maskHasContent(doc.mask) : false;
-      if (has !== maskState) { maskState = has; renderI2i(); }
+      const areaOn = doc?.area && doc.area.mode !== 'whole';
+      if (has !== maskState || areaOn) { maskState = has; renderI2i(); }
       updateCost();
     },
   };

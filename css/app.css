@@ -500,3 +500,6 @@ select.res-group { width: auto; min-width: 120px; font-weight: 700; min-height: 
 .cbx-bw { font-size: 10.5px !important; font-weight: 700; }
 /* on-canvas text box (Text tool) */
 .text-edit { position: absolute; left: 0; top: 0; z-index: 3; transform-origin: 0 0; box-sizing: border-box; margin: 0; border: 0; outline: none; resize: none; overflow: hidden; background: rgba(0, 0, 0, .08); paint-order: stroke fill; -webkit-font-smoothing: antialiased; }
+.warn-text { color: var(--warn, #ffb347); }
+.stitch-note { gap: 4px; padding: 6px 8px; border-radius: var(--r-sm); background: var(--field); }
+.stitch-note p { margin: 0; }

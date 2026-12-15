@@ -3,7 +3,13 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('desktop', {
   platform: process.platform,
-  /** Save bytes to disk. ask=true shows a save dialog, otherwise writes to ~/Pictures/NAI Dreamweaver Studio. */
+  /** Save bytes to disk. ask=true shows a save dialog, otherwise writes into the download folder (never overwriting). */
   saveFile: (name, data, ask = true) => ipcRenderer.invoke('save-file', { name, data, ask }),
   openImagesFolder: () => ipcRenderer.invoke('open-images-folder'),
+  /** Download folder chosen in Settings: {dir, custom}. */
+  getDownloadDir: () => ipcRenderer.invoke('get-download-dir'),
+  chooseDownloadDir: () => ipcRenderer.invoke('choose-download-dir'),
+  resetDownloadDir: () => ipcRenderer.invoke('reset-download-dir'),
+  /** Native "open file" dialog; resolves {name, data: Uint8Array} or null. */
+  openFile: (extensions) => ipcRenderer.invoke('open-file', { extensions }),
 });

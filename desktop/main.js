@@ -26,15 +26,17 @@ function loadState() {
 function saveState(win) {
   try {
     const b = win.getNormalBounds();
-    fs.writeFileSync(stateFile(), JSON.stringify({ ...b, maximized: win.isMaximized(), lastDir: prefs.lastDir }));
+    fs.writeFileSync(stateFile(), JSON.stringify({ ...b, maximized: win.isMaximized(), lastDir: prefs.lastDir, downloadDir: prefs.downloadDir }));
   } catch { /* ignore */ }
 }
-const prefs = { lastDir: null };
+const prefs = { lastDir: null, downloadDir: null };
+function savePrefs() { try { const st = loadState(); fs.writeFileSync(stateFile(), JSON.stringify({ ...st, lastDir: prefs.lastDir, downloadDir: prefs.downloadDir })); } catch { /* ignore */ } }
 
 let win = null;
 function createWindow() {
   const st = loadState();
   prefs.lastDir = st.lastDir || null;
+  prefs.downloadDir = st.downloadDir || null;
   win = new BrowserWindow({
     x: st.x, y: st.y, width: st.width || 1440, height: st.height || 920, minWidth: 760, minHeight: 520,
     title: APP_NAME,
@@ -69,7 +71,7 @@ function createWindow() {
 
 function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: 'File', submenu: [{ label: 'Open images folder', click: () => { const d = imagesDir(); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); } }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'File', submenu: [{ label: 'Open download folder', click: () => { const d = downloadDir(); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); } }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
     { label: 'Help', submenu: [{ label: 'Project page', click: () => shell.openExternal('https://github.com/MithralDream22/NAI-Dreamweaver-Studio') }] },
@@ -81,25 +83,52 @@ function buildMenu() {
 const imagesDir = () => path.join(app.getPath('pictures'), APP_NAME);
 const safeName = (n) => String(n || 'image.png').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').slice(0, 180) || 'image.png';
 
+/** The folder downloads go to: chosen in Settings, otherwise ~/Pictures/NAI Dreamweaver Studio. */
+const downloadDir = () => prefs.downloadDir || imagesDir();
+/** "name.png" -> "name (2).png" when the file already exists, so nothing is overwritten. */
+function uniquePath(dir, file) {
+  let target = path.join(dir, file);
+  const ext = path.extname(file), stem = file.slice(0, file.length - ext.length);
+  for (let i = 2; fs.existsSync(target) && i < 10000; i++) target = path.join(dir, `${stem} (${i})${ext}`);
+  return target;
+}
+
 ipcMain.handle('save-file', async (_e, { name, data, ask }) => {
   const file = safeName(name);
   let target;
   if (ask) {
+    const ext = path.extname(file).slice(1).toLowerCase();
     const res = await dialog.showSaveDialog(win, {
-      defaultPath: path.join(prefs.lastDir || imagesDir(), file),
-      filters: [{ name: 'Images', extensions: ['png', 'webp', 'jpg'] }, { name: 'All files', extensions: ['*'] }],
+      defaultPath: path.join(prefs.lastDir || downloadDir(), file),
+      filters: [ext === 'xcf' ? { name: 'Layered project (GIMP XCF)', extensions: ['xcf'] } : { name: 'Images', extensions: ['png', 'webp', 'jpg'] }, { name: 'All files', extensions: ['*'] }],
     });
     if (res.canceled || !res.filePath) return null;
     target = res.filePath;
     prefs.lastDir = path.dirname(target);
   } else {
-    fs.mkdirSync(imagesDir(), { recursive: true });
-    target = path.join(imagesDir(), file);
+    fs.mkdirSync(downloadDir(), { recursive: true });
+    target = uniquePath(downloadDir(), file);
   }
   await fs.promises.writeFile(target, Buffer.from(data));
   return target;
 });
-ipcMain.handle('open-images-folder', () => { const d = imagesDir(); fs.mkdirSync(d, { recursive: true }); return shell.openPath(d); });
+ipcMain.handle('open-images-folder', () => { const d = downloadDir(); fs.mkdirSync(d, { recursive: true }); return shell.openPath(d); });
+ipcMain.handle('get-download-dir', () => ({ dir: downloadDir(), custom: !!prefs.downloadDir }));
+ipcMain.handle('choose-download-dir', async () => {
+  const res = await dialog.showOpenDialog(win, { title: 'Download folder', defaultPath: downloadDir(), properties: ['openDirectory', 'createDirectory'] });
+  if (res.canceled || !res.filePaths?.[0]) return null;
+  prefs.downloadDir = res.filePaths[0];
+  savePrefs();
+  return prefs.downloadDir;
+});
+ipcMain.handle('reset-download-dir', () => { prefs.downloadDir = null; savePrefs(); return imagesDir(); });
+ipcMain.handle('open-file', async (_e, { extensions }) => {
+  const res = await dialog.showOpenDialog(win, { defaultPath: prefs.lastDir || downloadDir(), properties: ['openFile'], filters: [{ name: 'Projects and images', extensions }] });
+  if (res.canceled || !res.filePaths?.[0]) return null;
+  const f = res.filePaths[0];
+  prefs.lastDir = path.dirname(f);
+  return { name: path.basename(f), data: await fs.promises.readFile(f) };
+});
 
 // ------------------------------------------------------------------ startup
 

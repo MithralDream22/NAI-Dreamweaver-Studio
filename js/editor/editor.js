@@ -6,7 +6,7 @@
 // Tools ported from the NovelAI Creative Studio userscripts (Core, Brushworks, Layers, Text & Shapes,
 // Recomposite, Motion & Impact FX).
 
-import { h, clear, toast, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter, uid } from '../util.js';
+import { h, clear, toast, popupMenu, pickFiles, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter, uid } from '../util.js';
 import { state, events, setGen, touchGen } from '../state.js';
 import { modelByKey } from '../api/models.js';
 import * as gen from '../generate.js';
@@ -15,9 +15,11 @@ import { seg } from '../ui/widgets.js';
 import { brushTool } from './brush.js';
 import { buildColorBox } from './colorBox.js';
 import { maskTool, maskDisplay, maskOp } from './mask.js';
+import { areaTool, drawAreaOverlay, areaOf, currentPlan } from './area.js';
 import { selectTool, pasteFromClipboard } from './select.js';
 import { moveTool, buildLayersPanel } from './layers.js';
-import { textTool, shapesTool } from './textshapes.js';
+import { shapesTool } from './textshapes.js';
+import { textTool, bubbleTool } from './textTools.js';
 import { fxTool } from './fx.js';
 import { recompTool, setSnapshot } from './recomposite.js';
 import { guides, rulerTool } from './guides.js';
@@ -25,6 +27,7 @@ import { stampsTool } from './stamps.js';
 import { openExtend } from './extend.js';
 import { drawPerspectiveWarp } from './transform.js';
 import { buildPromptPanel } from './promptPanel.js';
+import { projectBytes, openProjectBytes, openExportDialog } from './project.js';
 
 const MAX_UNDO = 40;
 
@@ -357,6 +360,7 @@ function draw() {
     if (isActive) E.tool?.drawAboveLayer?.(x, L);
   }
   if (maskDisplay.visible()) maskDisplay.draw(x, E.tool?.previewMask?.());
+  if (!E.charPos) drawAreaOverlay(x);
   if (E.charPos) {
     x.fillStyle = 'rgba(0,0,0,.62)';
     x.fillRect(0, 0, E.doc.w, E.doc.h);
@@ -480,7 +484,7 @@ function onWheel(e) {
   else { E.view.panX -= e.deltaX; E.view.panY -= e.deltaY; E.requestDraw(); }
 }
 
-const TOOL_KEYS = { b: 'brush', m: 'select', w: 'select', v: 'move', t: 'text', u: 'shapes', k: 'fx', r: 'recomp', s: 'stamps', g: 'brush' };
+const TOOL_KEYS = { o: 'bubble', a: 'area', b: 'brush', m: 'select', w: 'select', v: 'move', t: 'text', u: 'shapes', k: 'fx', r: 'recomp', s: 'stamps', g: 'brush' };
 function onKey(e) {
   if (!root || root.hidden) return;
   E.keys.shift = e.shiftKey; E.keys.alt = e.altKey; E.keys.ctrl = e.ctrlKey || e.metaKey;
@@ -491,6 +495,9 @@ function onKey(e) {
   if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? E.redo() : E.undo(); return; }
   if (mod && k === 'y') { e.preventDefault(); E.redo(); return; }
   if (mod && e.key === 'Enter') { e.preventDefault(); runGenerate(); return; }
+  if (mod && k === 's') { e.preventDefault(); saveProject(e.shiftKey); return; }
+  if (mod && e.shiftKey && k === 'e') { e.preventDefault(); openExportDialog(E, E.projectName); return; }
+  if (mod && k === 'o') { e.preventDefault(); openFromDisk(); return; }
   if (E.tool?.onKey?.(e)) { e.preventDefault(); return; }
   if (mod && k === 'v') { pasteFromClipboard(); e.preventDefault(); return; }
   if (mod && k === 'j') { e.preventDefault(); E.emit('layerCmd', 'duplicate'); return; }
@@ -587,7 +594,7 @@ export function bakeObj(o, label = 'Stamp copy') {
 
 // ------------------------------------------------------------------ tools
 
-const TOOLS = [brushTool, maskTool, selectTool, moveTool, textTool, shapesTool, stampsTool, fxTool, recompTool, rulerTool];
+const TOOLS = [brushTool, maskTool, areaTool, selectTool, moveTool, textTool, bubbleTool, shapesTool, stampsTool, fxTool, recompTool, rulerTool];
 export function setTool(id) {
   const t = E.tools[id];
   if (!t || E.tool === t) return;
@@ -649,8 +656,15 @@ function build() {
     guides.buttons(), posBtn,
     h('button.btn.small', { title: 'Extend the canvas to a NovelAI aspect ratio', on: { click: () => extendFromEditor() } }, '⤡ Extend'),
     h('button.btn.small', { title: 'Use as Image2Image base in the sidebar and close', on: { click: () => useAsBase() } }, '🖼️ Use as base'),
-    h('button.btn.small', { title: 'Save the flattened canvas to history', on: { click: () => saveToHistory() } }, '💾 Save'),
-    h('button.icon-btn', { title: 'Download PNG', on: { click: async () => downloadBlob(await canvasToBlob(flatten()), 'canvas.png') } }, '⬇️'));
+    h('button.btn.small', { title: 'Open a project (.xcf) or an image (Ctrl+O)', on: { click: () => openFromDisk() } }, '📂 Open'),
+    h('button.btn.small', { title: 'Save, export, history', on: { click: (e) => popupMenu(e.currentTarget, [
+      { label: '💾 Save project (.xcf)   Ctrl+S', fn: () => saveProject(false) },
+      { label: '💾 Save project as…   Ctrl+Shift+S', fn: () => saveProject(true) },
+      { sep: true },
+      { label: '🖼️ Export image…   Ctrl+Shift+E', fn: () => openExportDialog(E, E.projectName) },
+      { label: '🕘 Save flattened image to history', fn: () => saveToHistory() },
+    ]) } }, '💾 Save ▾'),
+    h('button.icon-btn', { title: 'Export image (PNG / JPEG / WebP)', on: { click: () => openExportDialog(E, E.projectName) } }, '⬇️'));
 
   ribbonEl = h('div.ed-ribbon');
   for (const t of TOOLS) {
@@ -676,7 +690,7 @@ function build() {
   viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, toolBox, colorBox.el, hudEl, statusEl, posBox);
   layersEl = h('div.ed-layers');
   const right = h('div.ed-right', layersEl);
-  promptPanel = buildPromptPanel({ onGenerate: runGenerate, onPositions: () => toggleCharPos(true), getDoc: () => E.doc });
+  promptPanel = buildPromptPanel({ onGenerate: runGenerate, onPositions: () => toggleCharPos(true), getDoc: () => E.doc, getPlan: () => currentPlan() });
   root.append(top, ribbonEl, promptPanel.el, viewEl, right);
   buildLayersPanel(layersEl);
 
@@ -710,7 +724,9 @@ async function runGenerate() {
   E.tool?.beforeGenerate?.();
   const source = flatten();
   const mask = gen.maskHasContent(E.doc.mask) ? E.doc.mask : null;
-  const rec = await gen.generate({ canvas: source, mask, action: mask ? 'infill' : 'img2img', kind: mask ? 'infill' : 'img2img' });
+  const area = areaOf(E.doc);
+  const region = area.mode !== 'whole' ? { mode: area.mode, rect: area.rect } : null;
+  const rec = await gen.generate({ canvas: source, mask, region, action: mask ? 'infill' : 'img2img', kind: mask ? 'infill' : 'img2img' });
   promptPanel.update();
   if (!rec) return;
   events.emit('show', rec);
@@ -726,7 +742,9 @@ async function runGenerate() {
     // the result goes on top as its own layer; older layers stay underneath to compare or restore
     const n = E.doc.layers.filter((l) => /^Result/.test(l.name)).length + 1;
     const L = newRasterLayer(E.doc.w, E.doc.h, `Result ${n}`);
-    L.canvas.getContext('2d').drawImage(res, 0, 0);
+    // focused / re-stitched results only hold the part that changed; the rest of the layer stays clear
+    L.canvas.getContext('2d').drawImage(rec.region ? rec.region.patch : res, 0, 0);
+    if (rec.region) { area.rect = rec.region.plan.rect; L.name += rec.region.plan.mode === 'focus' ? ' (focus)' : ' (stitched)'; }
     E.layersChange('Generation', () => { E.doc.layers.push(L); E.doc.activeId = L.id; });
     if (mask && !state.settings.keepMaskAfterInpaint) { const c = E.beginEdit('mask'); E.doc.mask.getContext('2d').clearRect(0, 0, E.doc.w, E.doc.h); c('Clear mask'); }
   }
@@ -735,6 +753,47 @@ async function runGenerate() {
   toast('Result added as a new layer on top. Hide it to compare, or use Recomposite to bring parts back.', { kind: 'ok', ms: 4500 });
 }
 E.generate = runGenerate;
+
+// ------------------------------------------------------------------ projects
+
+const stamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; };
+let savedAt = 0;   // undo depth when last saved, for the "unsaved changes" warning
+async function saveProject(ask) {
+  flushCoalesce();
+  E.tool?.beforeGenerate?.();
+  try {
+    toast('Saving project…', { ms: 1200 });
+    const bytes = await projectBytes(E);
+    const r = await downloadBlob(new Blob([bytes], { type: 'image/x-xcf' }), E.projectName + '.xcf', { ask });
+    if (r) { savedAt = E.undoStack.length; E.dirty = false; }
+  } catch (e) { console.error(e); toast('Could not save the project: ' + e.message, { kind: 'error' }); }
+}
+/** Open an .xcf project (Dreamweaver or GIMP) or an image into the canvas. */
+export async function openProjectFile(file) {
+  const name = file.name || 'project.xcf';
+  try {
+    const bytes = new Uint8Array(await (file.arrayBuffer ? file.arrayBuffer() : file.data));
+    if (/\.xcf$/i.test(name)) {
+      const pj = await openProjectBytes(bytes, { newRasterLayer, makeObj });
+      const flat = makeCanvas(pj.w, pj.h);
+      openEditor({ canvas: flat, title: name, project: pj, name: name.replace(/\.xcf$/i, '') });
+      if (pj.fromGimp) toast('Opened a GIMP file: its layers come in as pixel layers.', { ms: 4000 });
+    } else {
+      const c = await blobToCanvas(new Blob([bytes]));
+      openEditor({ canvas: c, title: name, name: name.replace(/\.[^.]+$/, '') });
+    }
+  } catch (e) { console.error(e); toast('Could not open ' + name + ': ' + e.message, { kind: 'error' }); }
+}
+async function openFromDisk() {
+  if (E.undoStack.length !== savedAt && !(await confirmDialog('Open another file? Unsaved changes in this canvas are lost.', 'Open'))) return;
+  if (window.desktop?.openFile) {
+    const f = await window.desktop.openFile(['xcf', 'png', 'jpg', 'jpeg', 'webp']);
+    if (f) openProjectFile({ name: f.name, data: f.data.buffer ? f.data.buffer.slice(f.data.byteOffset, f.data.byteOffset + f.data.byteLength) : f.data });
+    return;
+  }
+  const [f] = await pickFiles('.xcf,image/*');
+  if (f) openProjectFile(f);
+}
 
 function useAsBase() {
   gen.setBase(flatten(), { mask: gen.maskHasContent(E.doc.mask) ? cloneCanvas(E.doc.mask) : null, sourceId: E.sourceId, meta: E.meta });
@@ -748,7 +807,7 @@ async function saveToHistory() {
 function extendFromEditor() { openExtend(flatten(), { sourceId: E.sourceId, meta: E.meta, fromEditor: true }); }
 
 export async function closeEditor(force = false) {
-  if (!force && E.undoStack.length && !(await confirmDialog('Close the canvas? Unsaved changes are lost (use 💾 Save or 🖼️ Use as base to keep them).', 'Close'))) return;
+  if (!force && E.undoStack.length !== savedAt && !(await confirmDialog('Close the canvas? Unsaved changes are lost (💾 Save keeps the layers as a project, 🖼️ Use as base sends the image to the sidebar).', 'Close'))) return;
   flushCoalesce();
   E.tool?.deactivate?.();
   if (E.charPos) toggleCharPos(false);
@@ -757,13 +816,20 @@ export async function closeEditor(force = false) {
   events.emit('gen', { reload: true, characters: 'reload' });
 }
 
-export function openEditor({ canvas, mask = null, sourceId = null, meta = null, title = 'Canvas' } = {}) {
+export function openEditor({ canvas, mask = null, sourceId = null, meta = null, title = 'Canvas', area = null, project = null, name = null } = {}) {
   if (!canvas) return;
   if (!built) build();
   E.doc = newDoc(canvas, mask);
-  E.undoStack = []; E.redoStack = [];
+  if (project) {
+    // a saved project: its own layers, mask and generation area
+    E.doc = { w: project.w, h: project.h, layers: project.layers, activeId: project.activeId, mask: project.mask, area: project.area || undefined };
+    sourceId = sourceId || project.sourceId;
+  }
+  if (area) E.doc.area = { ...area };
+  E.undoStack = []; E.redoStack = []; savedAt = 0;
   E.sourceId = sourceId; E.meta = meta;
-  titleEl.textContent = `${title} · ${canvas.width}×${canvas.height}`;
+  E.projectName = name || 'canvas_' + stamp();
+  titleEl.textContent = `${title} · ${E.doc.w}×${E.doc.h}`;
   root.hidden = false;
   events.emit('editor', true);
   maskDisplay.invalidate();
@@ -772,11 +838,13 @@ export function openEditor({ canvas, mask = null, sourceId = null, meta = null, 
   E.tool = null;
   setTool(mask ? 'mask' : 'brush');
   promptPanel.open();
+  E.refreshPanel();
   E.changed();
   requestAnimationFrame(() => { E.fit(); viewEl.focus(); });
   E.emit('doc'); E.emit('layers');
 }
 E.on('doc', () => { if (titleEl && E.doc) titleEl.textContent = `Canvas · ${E.doc.w}×${E.doc.h}`; });
 E.on('mask', () => promptPanel?.update());
+E.on('area', () => promptPanel?.refreshArea());
 
 export { maskOp };

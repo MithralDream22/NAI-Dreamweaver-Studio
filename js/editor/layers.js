@@ -18,7 +18,9 @@ export const BLENDS = [
   ['hard-light', 'Hard light'], ['soft-light', 'Soft light'], ['difference', 'Difference'],
   ['hue', 'Hue'], ['saturation', 'Saturation'], ['color', 'Color'], ['luminosity', 'Luminosity'],
 ];
-const SUB_ICON = { image: '🖼', text: 'T', shape: '◆', stamp: '⭐' };
+const SUB_ICON = { image: '🖼', text: 'T', shape: '◆', stamp: '⭐', bubble: '💬' };
+const subOf = (L) => (L.sub === 'text' && L.params?.bubble ? 'bubble' : L.sub);
+const SUB_NAME = { text: 'Text', bubble: 'Speech bubble', shape: 'Shape', stamp: 'Stamp', image: 'Object' };
 
 // ------------------------------------------------------------------ layer commands
 
@@ -279,7 +281,7 @@ function layerProps(el, full) {
   const L = E.active();
   if (!L) { el.append(h('p.small.muted', 'No layer selected.')); return; }
   const set = (label, fn) => { E.coalesceStart(label); fn(); E.coalesce(); };
-  el.append(h('div.row', h('span.chip', L.kind === 'object' ? `${SUB_ICON[L.sub] || '🖼'} ${L.sub === 'text' ? 'Text' : L.sub === 'shape' ? 'Shape' : 'Object'} layer` : '▦ Pixel layer'), h('b.grow.ellipsis', L.name)));
+  el.append(h('div.row', h('span.chip', L.kind === 'object' ? `${SUB_ICON[subOf(L)] || '🖼'} ${SUB_NAME[subOf(L)] || 'Object'} layer` : '▦ Pixel layer'), h('b.grow.ellipsis', L.name)));
   if (full && L.kind === 'object') {
     const num = (label, get, setv, step = 1, unit = '') => {
       const inp = h('input.field.num', { type: 'number', step, value: +get().toFixed(step < 1 ? 2 : 0) });
@@ -294,7 +296,7 @@ function layerProps(el, full) {
         num('H', () => Math.abs(L.sy) * 100, (v) => { L.sy = Math.sign(L.sy || 1) * Math.max(1, v) / 100; }, 1, '%'),
         num('∠', () => (L.rot * 180) / Math.PI, (v) => { L.rot = (v * Math.PI) / 180; }, 1, '°')));
     } else el.append(h('p.small.muted', 'Perspective: drag the pink corner pins or the square edge handles. Shift keeps a corner on its diagonal. ⟲ Reset returns to a flat box.'));
-    if (L.sub === 'text' || L.sub === 'shape') el.append(h('button.btn.small', { on: { click: () => E.setTool(L.sub === 'text' ? 'text' : 'shapes') } }, L.sub === 'text' ? '✎ Edit text & style' : '✎ Edit shape & style'));
+    if (L.sub === 'text' || L.sub === 'shape') el.append(h('button.btn.small', { on: { click: () => E.setTool(subOf(L) === 'bubble' ? 'bubble' : L.sub === 'text' ? 'text' : 'shapes') } }, L.sub === 'text' ? '✎ Edit text & style' : '✎ Edit shape & style'));
   }
 }
 
@@ -370,11 +372,11 @@ function renderList() {
       h('button.ly-eye', { title: L.visible ? 'Hide' : 'Show', on: { click: (e) => { e.stopPropagation(); E.layersChange(L.visible ? 'Hide layer' : 'Show layer', () => { L.visible = !L.visible; }); } } }, L.visible ? '👁' : '◌'),
       h('span.ly-thumb', th.c),
       h('div.ly-meta', name, h('span.ly-sub',
-        L.kind === 'object' ? (L.sub === 'text' ? 'Text' : L.sub === 'shape' ? 'Shape' : 'Object') + (L.corners ? ' · perspective' : '') : 'Pixels',
+        L.kind === 'object' ? (SUB_NAME[subOf(L)] || 'Object') + (L.corners ? ' · perspective' : '') : 'Pixels',
         L.opacity < 1 ? ` · ${Math.round(L.opacity * 100)}%` : '',
         L.blend && L.blend !== 'source-over' ? ` · ${BLENDS.find((b) => b[0] === L.blend)?.[1] || L.blend}` : '')),
       L.lockAlpha ? h('span.ly-badge', { title: 'Alpha locked' }, '🔒') : null,
-      L.kind === 'object' ? h('span.ly-badge', { title: 'Transformable object' }, SUB_ICON[L.sub] || '🖼') : null);
+      L.kind === 'object' ? h('span.ly-badge', { title: 'Transformable object' }, SUB_ICON[subOf(L)] || '🖼') : null);
     row.addEventListener('click', () => E.setActive(L.id));
     name.addEventListener('dblclick', async (e) => { e.stopPropagation(); const n = await promptDialog('Rename layer', L.name); if (n) E.layersChange('Rename layer', () => { L.name = n.slice(0, 40); }); });
     row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-layer', L.id); row.classList.add('dragging'); });

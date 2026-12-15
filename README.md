@@ -147,6 +147,14 @@ Open any image with **🎨 Canvas**. The workspace keeps NovelAI's layout:
 
 **Layers.** Pixel layers hold painting, fills, FX and generation results. **Object layers** (pasted or dropped images, cut / copied selections, stamps, text, shapes) stay transformable — move, scale, rotate, flip and **📐 Perspective** with four corner pins and edge handles (true perspective, not a skew) — until you rasterise them. Each layer has visibility, opacity, 15 blend modes and (pixel layers) **🔒 alpha lock**; drag rows to reorder, double-click to rename. The ⋯ menu has Free transform (Ctrl+T turns pixels into a transformable object), Rasterise, Clear, Layer → inpaint mask, Save as stamp, Merge visible and Flatten. Everything is undoable.
 
+**Generation area: 🎯 Focused Inpaint and 🧵 Re-Stitcher.** In the prompt panel (or with the **🎯 Area** tool, key A) you choose what NovelAI gets:
+
+- **Whole** — the whole image, as before.
+- **🎯 Focus** — draw a box around the part you want to inpaint (the mask must be inside; the box grows to include it if not). Only the box is sent, scaled to **≤ 1 MP so it stays free with Opus** (or ≤ 3 MP for more detail), so small areas get far more detail and NovelAI only takes context from inside the box. The result is scaled back and blended in through the mask; nothing outside the box changes.
+- **🧵 Re-Stitcher** — for images larger than NovelAI accepts (over ~3.1 MP). Instead of shrinking the whole picture, the biggest window NovelAI can take (e.g. 2048×1536) is cut out **at full resolution**, placed over the mask by default and movable with the Area tool. The result is stitched back into the untouched rest, so the image keeps its full size: inpaint results go back through the mask, Img2Img windows have their inner edges faded into the kept image so there is no visible seam (high Img2Img strength can still change things enough to show a difference at the edge). If the mask itself is bigger than one window, only the area around the mask is shrunk; the rest stays sharp. The sidebar's Img2Img card offers the same switch when its base image is too big.
+
+In the canvas the result layer of a focused or re-stitched generation only holds the part that changed; the history always gets the full, stitched image.
+
 **Inpaint mask.** The mask is its own tool (**🎭 Mask**, Q): a hard pen and eraser at 100% (the mask is snapped to NovelAI's 8×8 grid anyway), **X** switches pen ⇄ eraser, `[ ]` size. **🎨 Display ▾** opens NovelAI-style settings: 10 mask colours, opacity, border, pattern (solid, diagonal, crosshatch, dots, grid, checker, hearts) and a preview of the exact 8px blocks NovelAI receives. **H** keeps the mask visible while other tools are active. Grow / shrink, invert, mask all, from selection, from layer.
 
 Tools (ported from the Creative Studio userscripts):
@@ -155,9 +163,11 @@ Tools (ported from the Creative Studio userscripts):
 |---|---|---|
 | 🖌️ **Brush** (Brushworks) | B, 1–7 | Paints on the active layer. Taper pen, hard ink, soft airbrush, smudge, eraser (to transparent or background colour), flood fill (tolerance, edge grow, connected/all, sample all layers), eyedropper (or hold Alt). Pen pressure → size / opacity, stabilizer, hardness, blend modes, pen eraser end, Shift+click straight lines, `[ ]` size, E eraser, G fill, I eyedropper, X swap colours, D reset. **🎭 Also mask** adds each stroke to the inpaint mask. Colours come from the 🎨 Colour box. |
 | 🎭 **Mask** | Q | See above. |
+| 🎯 **Area** | A | Generation area for Focused Inpaint / Re-Stitcher: drag a focus box (handles resize, Shift for a square, F fits it to the mask) or move the Re-Stitcher window. |
 | ⬚ **Select** (Core) | M / W | Rectangle, polygon, **outline-aware magic wand** (tolerance, gap close, grow, feather; Shift adds / Alt removes enclosed areas; drag sideways to tune), paint / erase selection, from layer, from mask. **Cut to layer** (Enter / Ctrl+X) and **Copy to layer** (Ctrl+J) make a transformable object right where the pixels were; fill, delete, + / − mask, save as stamp, Ctrl+C to the clipboard, Ctrl+V or drop files to paste as a new layer. |
 | ✥ **Move & Transform** | V | Auto-selects the layer you click. Drags pixel layers; object layers get handles (corners keep the ratio, Shift frees it; pink dot rotates, Shift snaps 15°), **P** for perspective, numeric X / Y / W / H / angle, center, fill canvas, rasterise (Enter). Arrows nudge. |
-| 🔤 **Text** | T | Works like GIMP: **click the canvas to open a text box and type straight into it**, or drag to make a box with a fixed width (lines wrap). Click a text layer to edit it, drag it to move it. Clicking outside finishes the box (Esc / Ctrl+Enter too); a box left empty is removed. Caveat / Merriweather / Barlow and more, bold, italic, alignment, fill, outline, line height, letter spacing, drop shadow, opacity, and the same transform and perspective as other objects. |
+| 🔤 **Text** | T | Works like GIMP: **click the canvas to open a text box and type straight into it**, or drag to make a box of a set size. The handles around the box **resize the box afterwards** (the text re-wraps, the letters keep their size); ↔ Auto size lets it grow with the text again. Click a text layer to edit it, drag it to move it. Clicking outside finishes the box (Esc / Ctrl+Enter too); a box left empty is removed. Caveat / Merriweather / Barlow / Bangers / Comic Neue and more, bold, italic, alignment, fill, outline, line height, letter spacing, drop shadow, opacity, plus transform and perspective. Scaling and rotating are in the Move tool. |
+| 💬 **Speech bubble** | O | Click and type: **the bubble forms around the text as you write**. Shapes: speech oval, rounded, caption box, thought cloud (with trailing circles), shout burst, whisper (dashed). Bubble and outline colour, outline width, padding, and a tail whose tip you drag (pink dot) with adjustable width and curve. The same GIMP-style box handles resize the text box and the bubble follows. **🔗 Chain** joins bubbles: with Chain on, the next bubble connects to the selected (or last) bubble with a bridge instead of a tail, overlapping chained bubbles merge into one shape, and the bridge follows when either bubble moves. "Tail goes to" re-links or unlinks any bubble. Bubbles stay editable vector layers until rasterised; style changes apply to the bubble you're editing or have selected. |
 | ◆ **Shapes** | U | Editable shape layers: rectangle (rounded), ellipse, line, arrow; fill / outline / dashed; Shift constrains. Click a shape to restyle it. |
 | ⭐ **Stamps** | S | Saved snippets in folders, favourites, search, sort, drag onto folder chips, place as an object layer or arm one and click to place copies, JSON export / import. |
 | ⚡ **Motion & Impact FX** | K | Motion lines, smears (auto-sampled colour + darker outline), impact spikes, shockwaves (zig-zag fan or rays, auto contrast + halo), tremble marks. Staged as a batch; ✓ Commit (Enter) puts them on a new FX layer (or the active layer). |
@@ -165,6 +175,17 @@ Tools (ported from the Creative Studio userscripts):
 | #️⃣ 📏 📐 **Guides** | — | Rule of thirds, ruler (distance + angle, Shift snaps), perspective guides: one-point, two-point, dual mirrored, tri-axis, with draggable vanishing points. |
 
 Navigation: wheel zooms (or Ctrl+wheel if you turn that off), middle mouse or Space+drag pans, two fingers pan and pinch on touch screens, Shift+F fits. Middle-click never pastes. **Pen only** (Settings) makes the mouse and fingers pan while only the pen paints. Undo / redo: Ctrl+Z / Ctrl+Y (40 steps).
+
+### Saving, exporting and projects (.xcf)
+
+- **💾 Save ▾ → Save project (Ctrl+S)** stores the whole canvas — every layer, the inpaint mask and the generation area — as a **GIMP `.xcf` file**. Open it again with **📂 Open** (Ctrl+O), by dropping it on the main viewer, or with the ⬆ import button, and everything is still editable: text, speech bubbles (chains included), shapes, pasted images with their transforms and perspective.
+- **GIMP** opens the same file: you get ordinary layers with their names, positions, opacity, blend modes and visibility, plus the inpaint mask as a channel. Dreamweaver's own layer data travels inside the file as GIMP "parasites", which GIMP keeps when you save over it — so a project edited in GIMP still re-opens editable here (if you paint on a text or bubble layer in GIMP, Dreamweaver redraws it from its text). Plain GIMP files open too: layers become pixel layers, layer groups come in as one layer, layer masks are applied. 8-bit RGB / grey images only; GIMP 2.10 blends semi-transparent layers in linear light, so those can look slightly different here.
+- **🖼️ Export image… (Ctrl+Shift+E, or ⬇️)** flattens the visible layers into PNG, JPEG or WebP at 50 / 100 / 200 %.
+- **Save flattened image to history** keeps the old behaviour.
+
+### Downloads folder
+
+Settings → **Downloads** sets the folder every ⬇️ download, export and project save goes into, without asking. In the desktop app that is a real folder of your choice (default `~/Pictures/NAI Dreamweaver Studio`); in Chrome / Edge the web version can write into a chosen folder too (the browser may ask once per session for permission), other browsers use their own download folder. Existing files are never overwritten (`name (2).png`). "Ask where to save each time" brings the save dialog back; "Also save every new image automatically" saves each generation there as well.
 
 ### Extend Canvas (⤢)
 
@@ -184,7 +205,7 @@ Grow an image to one of NovelAI's aspect ratios — by default the free **832×1
 |---|---|
 | Anywhere | **Ctrl+Enter** generate · ← / → browse history |
 | Prompt | **Ctrl+B** weight selection · hover + **wheel** change strength · **Ctrl+↑/↓** · **Ctrl+Shift+B** unweight · **Ctrl+Space** autocomplete · Tab / Enter accept |
-| Canvas | **B** brush · **Q** mask tool (again: back) · **X** mask pen ⇄ eraser · **H** show / hide mask · **M W V T U S K R** select, wand, move, text, shapes, stamps, FX, recomposite · **P** perspective · **Ctrl+T** free transform · **Ctrl+J** duplicate / copy to layer · **Ctrl+E** merge down · **Ctrl+Shift+N** new layer · Ctrl+Z / Ctrl+Y · Ctrl+Enter generate · Space+drag pan · Shift+F fit |
+| Canvas | **Ctrl+S** save project · **Ctrl+Shift+S** save as · **Ctrl+O** open · **Ctrl+Shift+E** export · **B** brush · **O** speech bubble · **A** generation area · **Q** mask tool (again: back) · **X** mask pen ⇄ eraser · **H** show / hide mask · **M W V T U S K R** select, wand, move, text, shapes, stamps, FX, recomposite · **P** perspective · **Ctrl+T** free transform · **Ctrl+J** duplicate / copy to layer · **Ctrl+E** merge down · **Ctrl+Shift+N** new layer · Ctrl+Z / Ctrl+Y · Ctrl+Enter generate · Space+drag pan · Shift+F fit |
 
 ## Where your data is stored
 
@@ -219,12 +240,16 @@ js/state.js           settings + current generation state (localStorage)
 js/db.js              IndexedDB wrapper
 js/themes.js          TrueScribe themes and backdrop
 js/generate.js        jobs, Enhance, Director Tools, history, vibe / reference processing
+js/regions.js         Focused Inpaint and Re-Stitcher: crop planning and stitching results back
+js/xcf.js             GIMP XCF reader / writer (layers, channels, parasites; RLE / zlib tiles)
+js/downloads.js       download folder (desktop folder / File System Access) and saving
 js/chunkEngine.js     styles and wildcards applied at generation time
 js/api/               NovelAI client, model table, request builder
 js/ui/                sidebar, prompt editor, characters & interactions, references, stage & history,
                       settings, chunks, tag library, widgets
 js/editor/            canvas editor (shell + layer model, prompt panel, brush, mask, select,
-                      layers + move/transform, perspective transform, text & shapes, FX,
+                      layers + move/transform, perspective transform, text & speech bubbles
+                      (textTools.js), shapes, generation area, projects + export (project.js), FX,
                       recomposite, guides, stamps, extend)
 js/tags/tags.js       tag search, wiki fetching, tag-group parsing
 tools/build_tag_data.py, tools/build_tag_buckets.py

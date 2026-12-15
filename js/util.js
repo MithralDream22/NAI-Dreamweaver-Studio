@@ -177,17 +177,10 @@ export function popover(anchor, content, { cls = '', onClose } = {}) {
 // ------------------------------------------------------------------ files & images
 
 /** Save a file. In the desktop app this writes natively (auto: straight into the images folder). */
-export async function downloadBlob(blob, name, { auto = false } = {}) {
-  if (window.desktop?.saveFile) {
-    try {
-      const path = await window.desktop.saveFile(name, await blob.arrayBuffer(), !auto);
-      if (path && !auto) toast('Saved to ' + path, { kind: 'ok' });
-      return;
-    } catch (e) { toast('Could not save: ' + e.message, { kind: 'error' }); return; }
-  }
-  const a = h('a', { href: URL.createObjectURL(blob), download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+/** Save a file into the download folder (see downloads.js); ask=true shows a save dialog. */
+export async function downloadBlob(blob, name, opts = {}) {
+  const m = await import('./downloads.js');
+  return m.saveDownload(blob, name, opts);
 }
 
 export function pickFiles(accept = 'image/*', multiple = false) {

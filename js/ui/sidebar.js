@@ -13,6 +13,7 @@ import { openSettings } from './settings.js';
 import { openTagLibrary } from './taglib.js';
 import { toggleChunks } from './chunks.js';
 import { openEditor } from '../editor/editor.js';
+import { needsStitch, shrunkSize } from '../regions.js';
 
 export function buildSidebar(root) {
   const g = state.gen;
@@ -179,14 +180,29 @@ export function buildSidebar(root) {
     tx.drawImage(gen.base.canvas, 0, 0, tw, th);
     const hasMask = gen.maskHasContent(gen.base.mask);
     if (hasMask) { tx.globalAlpha = 0.5; tx.drawImage(gen.base.mask, 0, 0, tw, th); }
+    const bw = gen.base.canvas.width, bh = gen.base.canvas.height;
+    const big = needsStitch(bw, bh);
+    let stitchBox = null;
+    if (big) {
+      const plan = gen.sidebarPlan();
+      const sh = shrunkSize(bw, bh);
+      stitchBox = h('div.col.stitch-note',
+        switchEl('🧵 Re-Stitcher', !!state.gen.i2i.restitch, (v) => { state.gen.i2i.restitch = v; setGen({ i2i: state.gen.i2i }, 'self'); renderBase(); updateCost(); },
+          'Keep the full size: send the biggest full-resolution part NovelAI accepts and stitch the result back into the rest'),
+        h('p.small' + (plan ? '.muted' : '.warn-text'), plan
+          ? (plan.fallback ? `The mask is too big for one full-size window: the area around it goes as ${plan.gw}×${plan.gh}, the rest stays sharp.`
+            : `Sends a ${plan.gw}×${plan.gh} window at full resolution${hasMask ? ' over the mask' : ' from the middle'}; the result is stitched back into the full ${bw}×${bh} image. Open 🎨 Edit to move the window.`)
+          : `⚠ ${bw}×${bh} is too big for NovelAI: it gets a shrunken ${sh.w}×${sh.h} copy and the result comes back that small.`));
+    }
     baseCard.append(
       h('div.row', h('span.label', hasMask ? 'Inpaint' : 'Image2Image'), h('span.grow'),
-        h('span.small.muted', `${snap64(gen.base.canvas.width)}×${snap64(gen.base.canvas.height)}`)),
+        h('span.small.muted', big ? `${bw}×${bh}` : `${snap64(bw)}×${snap64(bh)}`)),
       h('div.row', { style: { alignItems: 'flex-start' } }, thumb, h('div.col.grow',
         slider('Strength', 0.01, 0.99, 0.01, state.gen.i2i.strength, (v) => { state.gen.i2i.strength = v; setGen({ i2i: state.gen.i2i }, 'self'); }),
         hasMask ? switchEl('Color correct', state.gen.i2i.colorCorrect, (v) => { state.gen.i2i.colorCorrect = v; setGen({ i2i: state.gen.i2i }, 'self'); })
           : slider('Noise', 0, 0.99, 0.01, state.gen.i2i.noise, (v) => { state.gen.i2i.noise = v; setGen({ i2i: state.gen.i2i }, 'self'); }))),
-      h('div.row', h('button.btn.small', { on: { click: () => openEditor({ canvas: gen.base.canvas, mask: gen.base.mask, sourceId: gen.base.sourceId, meta: gen.base.meta }) } }, '🎨 Edit / paint mask'),
+      stitchBox,
+      h('div.row', h('button.btn.small', { on: { click: () => openEditor({ canvas: gen.base.canvas, mask: gen.base.mask, sourceId: gen.base.sourceId, meta: gen.base.meta, area: big && state.gen.i2i.restitch ? { mode: 'stitch', rect: null } : null }) } }, '🎨 Edit / paint mask'),
         h('span.grow'), h('button.btn.small.danger', { on: { click: () => gen.clearBase() } }, '✕ Remove')));
   }
 

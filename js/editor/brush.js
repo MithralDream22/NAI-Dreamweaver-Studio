@@ -337,6 +337,7 @@ export const brushTool = {
   },
   statusText() { const L = E.active(); return (L?.lockAlpha ? '🔒 alpha locked · ' : '') + (brushState.autoMask ? 'painting + masking' : preset().name); },
   onKey(e) {
+    if (e.ctrlKey || e.metaKey) return false;   // Ctrl shortcuts belong to the editor
     const k = e.key;
     if (/^[1-7]$/.test(k)) { selectPreset(ORDER[+k - 1]); return true; }
     if (k === '[' || k === ']') { stepSize(k === ']' ? 1 : -1); return true; }

@@ -221,7 +221,7 @@ function stepSize(dir) {
 }
 
 export const maskTool = {
-  id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: 'none', sepAfter: true,
+  id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: 'none',
   help: 'Paint the area NovelAI should redraw. X switches pen ⇄ eraser (E eraser, P pen), [ ] size, Shift+click for straight lines, the pen\'s eraser end erases. H shows the mask with other tools; Q goes back to the previous tool.',
   init(e) { E = e; E.on('mask', () => { if (E.tool?.id === 'mask' && !stroke) E.refreshPanel(); }); },
   onDown(pos, ev) {
@@ -289,6 +289,7 @@ export const maskTool = {
   },
   statusText() { return ts.mode === 'eraser' ? 'mask eraser (X)' : 'mask pen (X)'; },
   onKey(e) {
+    if (e.ctrlKey || e.metaKey) return false;   // Ctrl shortcuts belong to the editor
     const k = e.key.toLowerCase();
     if (k === 'x') { setMode(ts.mode === 'pen' ? 'eraser' : 'pen'); return true; }
     if (k === 'e') { setMode('eraser'); return true; }

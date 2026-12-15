@@ -9,6 +9,7 @@ import * as nai from './api/nai.js';
 import * as db from './db.js';
 import { readNaiMeta } from './png.js';
 import { resolvePrompts } from './chunkEngine.js';
+import { needsStitch, maskBBox, planRegion, cropForPlan, stitchBack, mapCenter, FREE_PIXELS } from './regions.js';
 import {
   uid, blobToCanvas, canvasToBlob, canvasToBase64, blobToBase64, thumbBlob, makeCanvas, resizeCanvas, toast,
   downloadBlob, bus,
@@ -223,12 +224,36 @@ export function costEstimate(opts = {}) {
   const sub = lastSubscription;
   let w = g.width, h = g.height, strength = 1;
   const src = opts.canvas || base.canvas;
-  if (src) { w = snap64(src.width); h = snap64(src.height); strength = g.i2i.strength; }
+  if (opts.genSize) { w = opts.genSize.w; h = opts.genSize.h; strength = g.i2i.strength; }
+  else if (src) {
+    const plan = opts.canvas ? null : sidebarPlan();
+    if (plan) { w = plan.gw; h = plan.gh; } else { w = snap64(src.width); h = snap64(src.height); }
+    strength = g.i2i.strength;
+  }
   const refs = model.caps.characterReference ? g.refs.filter((r) => r.enabled).length : 0;
   const vibes = model.caps.vibeTransfer && !refs ? g.vibes.filter((v) => v.enabled).length : 0;
   const est = estimateAnlas({ width: w, height: h, steps: medium ? 14 : g.steps, isOpus: !!sub?.isOpus, strength, preciseRefs: refs, vibes, medium });
   if (model.caps.opusUsageLimit && sub?.isOpus && est.free) est.v5Usage = true;
   return est;
+}
+
+// ------------------------------------------------------------------ partial-image plans
+
+export const focusMaxPixels = () => (state.gen.i2i.focusRes === 'max' ? MAX_PIXELS : FREE_PIXELS);
+/** Plan for a region request against a source canvas (+ mask). */
+export function regionPlan(req, canvas, mask) {
+  if (!req || !canvas) return null;
+  const bbox = mask && maskHasContent(mask) ? maskBBox(mask) : null;
+  return planRegion(req, canvas.width, canvas.height, bbox, { focusMax: focusMaxPixels() });
+}
+/** The sidebar's base image uses the Re-Stitcher automatically when it is switched on and the image is too big. */
+let sbCache = { key: null, plan: null };
+export function sidebarPlan() {
+  const c = base.canvas;
+  if (!c || !state.gen.i2i.restitch || !needsStitch(c.width, c.height)) return null;
+  const key = c.width + 'x' + c.height + ':' + (base.mask ? base.maskVersion || 0 : 'none');
+  if (sbCache.key !== key || sbCache.c !== c || sbCache.m !== base.mask) sbCache = { key, c, m: base.mask, plan: regionPlan({ mode: 'stitch' }, c, base.mask) };
+  return sbCache.plan;
 }
 
 // ------------------------------------------------------------------ running
@@ -261,11 +286,28 @@ export async function generate(opts = {}) {
   let width = g.width, height = g.height;
   let image = null, mask = null;
   const srcCanvas = opts.canvas ?? (opts.action === 'generate' ? null : base.canvas);
-  const srcMask = opts.mask !== undefined ? opts.mask : base.mask;
+  let srcMask = opts.mask !== undefined ? opts.mask : base.mask;
+  // Focused Inpaint / Re-Stitcher: send only part of the image, put the result back afterwards
+  let plan = null, fullCanvas = null, fullMask = null, quantMask = null;
   if (srcCanvas) {
-    width = snap64(srcCanvas.width); height = snap64(srcCanvas.height);
+    if (opts.region) plan = regionPlan(opts.region, srcCanvas, srcMask);
+    else if (srcCanvas === base.canvas && !opts.canvas) plan = sidebarPlan();
+  }
+  if (plan) {
+    fullCanvas = srcCanvas; fullMask = srcMask && maskHasContent(srcMask) ? srcMask : null;
+    if (plan.grown) toast('The focus area was enlarged to include the whole mask.', { ms: 3500 });
+    if (plan.moved) toast('The Re-Stitcher window was moved so it covers the whole mask.', { ms: 3500 });
+    if (plan.fallback) toast('The mask is larger than NovelAI can take at full resolution: only the masked area is shrunk, the rest stays sharp.', { ms: 5000 });
+    const cut = cropForPlan(plan, fullCanvas, fullMask);
+    srcMask = cut.mask;
+    if (cut.mask) quantMask = encodeMaskAlpha(cut.mask, plan.gw, plan.gh);
+    opts = { ...opts, canvas: cut.image };
+  }
+  const sendCanvas = plan ? opts.canvas : srcCanvas;
+  if (sendCanvas) {
+    width = snap64(sendCanvas.width); height = snap64(sendCanvas.height);
     if (width * height > MAX_PIXELS) { const s = Math.sqrt(MAX_PIXELS / (width * height)); width = snap64(width * s - 32); height = snap64(height * s - 32); }
-    const sized = (srcCanvas.width === width && srcCanvas.height === height) ? srcCanvas : resizeCanvas(srcCanvas, width, height);
+    const sized = (sendCanvas.width === width && sendCanvas.height === height) ? sendCanvas : resizeCanvas(sendCanvas, width, height);
     // flatten onto white unless V5 transparency is requested
     const flat = makeCanvas(width, height);
     const fx = flat.getContext('2d');
@@ -287,22 +329,31 @@ export async function generate(opts = {}) {
       prompt: parts.prompt, uc: parts.uc, ucPresetText: parts.ucPresetText,
       width, height, seed, steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule,
       cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus, transparent: g.transparent,
-      characters: chars, interactions, useCoords: g.useCoords && chars.length > 0 ? true : undefined,
+      characters: plan && fullCanvas ? chars.map((c) => ({ ...c, center: mapCenter(c.center, plan, fullCanvas.width, fullCanvas.height) })) : chars,
+      interactions, useCoords: g.useCoords && chars.length > 0 ? true : undefined,
       image, mask, strength: action === 'generate' ? undefined : g.i2i.strength, noise: g.i2i.noise, colorCorrect: g.i2i.colorCorrect,
       ...opts.extra,
     };
     job.director = action === 'infill' && !model.caps.characterReferenceInfill ? null : await directorPayload(model);
     if (!job.director) job.vibes = await vibePayload(model, ac.signal);
     const body = buildBody(job);
-    const blob = await nai.generateImage(body, ac.signal);
+    let blob = await nai.generateImage(body, ac.signal);
+    let region = null;
+    if (plan) {
+      const out = stitchBack(plan, fullCanvas, await blobToCanvas(blob), quantMask);
+      blob = await canvasToBlob(out.full);
+      region = { plan, patch: out.patch };
+    }
     const rec = await saveResult(blob, {
       kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: g.effort, seed,
       prompt: g.prompt, uc: g.uc, quality: g.quality, ucPreset: g.ucPreset, furry: g.furry,
       resolved: { prompt: parts.raw.prompt, uc: parts.raw.uc, characters: Object.fromEntries(parts.raw.chars) }, styles: parts.raw.styles,
       characters: g.characters.map((c) => ({ ...c })), interactions: g.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] })),
       steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule, cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus,
-      width, height, strength: job.strength, noise: job.noise, sourceId: base.sourceId,
+      width: plan ? fullCanvas.width : width, height: plan ? fullCanvas.height : height, strength: job.strength, noise: job.noise, sourceId: base.sourceId,
+      ...(plan ? { region: { mode: plan.mode, rect: plan.rect, sent: [plan.gw, plan.gh] } } : {}),
     });
+    if (region) rec.region = region;
     setTimeout(refreshSubscription, 400);
     return rec;
   } catch (e) {

@@ -5,7 +5,7 @@ import { state, events, setGen, setSettings } from '../state.js';
 import * as db from '../db.js';
 import * as gen from '../generate.js';
 import { modelByKey, visibleModels, estimateAnlas } from '../api/models.js';
-import { openEditor } from '../editor/editor.js';
+import { openEditor, openProjectFile } from '../editor/editor.js';
 import { openExtend } from '../editor/extend.js';
 import { slider, seg, select } from './widgets.js';
 import { openSettings } from './settings.js';
@@ -63,7 +63,10 @@ export function buildStage(stageEl, historyEl) {
   // import by drop
   viewer.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
   viewer.addEventListener('drop', async (e) => {
-    const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'));
+    const all = [...e.dataTransfer.files];
+    const xcf = all.find((f) => /\.xcf$/i.test(f.name));
+    if (xcf) { e.preventDefault(); openProjectFile(xcf); return; }   // a saved canvas project
+    const files = all.filter((f) => f.type.startsWith('image/'));
     if (!files.length) return;
     e.preventDefault();
     for (const f of files) { const r = await gen.importImage(f); show(r); }
@@ -257,7 +260,7 @@ export function buildStage(stageEl, historyEl) {
   historyEl.append(h('div.hist-head',
     h('span.label.grow', 'History'),
     favFilter,
-    h('button.icon-btn.sm', { title: 'Import images (keeps NovelAI metadata)', on: { click: async () => { for (const f of await pickFiles('image/*', true)) show(await gen.importImage(f)); } } }, '⬆')), historyList);
+    h('button.icon-btn.sm', { title: 'Import images (keeps NovelAI metadata) or open a canvas project (.xcf)', on: { click: async () => { for (const f of await pickFiles('image/*,.xcf', true)) { if (/\.xcf$/i.test(f.name)) openProjectFile(f); else show(await gen.importImage(f)); } } } }, '⬆')), historyList);
 
   function thumb(rec) {
     if (!urls.has(rec.id)) urls.set(rec.id, URL.createObjectURL(rec.thumb || rec.blob));
