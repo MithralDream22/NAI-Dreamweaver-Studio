@@ -11,6 +11,7 @@ import { slider, seg, select } from './widgets.js';
 import { openSettings } from './settings.js';
 import { setThumbSource } from './chunks.js';
 import { importVibeFiles, isVibeFile } from './references.js';
+import { buildPositionsView } from './positions.js';
 
 let current = null;          // history record being shown
 let records = [];            // history list (newest first, without full blobs revoked)
@@ -21,11 +22,12 @@ const kindLabel = (k) => ({ generate: 'Text2Image', img2img: 'Img2Img', infill: 
 
 export function buildStage(stageEl, historyEl) {
   // ---------------------------------------------------------- top bar
+  const posTopBtn = h('button.btn.small', { title: 'Character positions: show every character on the image and drag them into place', on: { click: () => events.emit('positions', !positions?.open) } }, '📍 Positions');
   const anlas = h('span.anlas', { title: 'Anlas balance · click to refresh', on: { click: () => gen.refreshSubscription() } }, '…');
   const top = h('div.top-bar',
     h('button.btn.small.mobile-only', { on: { click: () => document.body.classList.add('sb-open') } }, '☰ Prompt'),
     h('button.btn.small.mobile-only', { on: { click: () => document.body.classList.toggle('hist-open') } }, '🕘 History'),
-    h('span.grow'), anlas);
+    h('span.grow'), posTopBtn, anlas);
   events.on('subscription', (s) => {
     if (!s) { anlas.textContent = state.settings.apiKey ? 'Anlas: ?' : 'No API key'; return; }
     if (s.error) { anlas.textContent = 'API key rejected'; return; }
@@ -43,6 +45,13 @@ export function buildStage(stageEl, historyEl) {
     h('p.small', 'Drop a PNG here to import it with its settings, or into Vibe Transfer / Precise Reference to use it as a reference.'),
     h('p', h('button.btn.primary', { on: { click: openSettings } }, '🔑 Set your NovelAI API key')));
   const viewer = h('div.viewer', empty, img, info, busy);
+  const positions = buildPositionsView(viewer, { getImage: () => current });
+  const editorOpen = () => !document.getElementById('editor').hidden;
+  events.on('positions', (on) => { if (!editorOpen()) positions.toggle(on); });
+  events.on('positionsView', (on) => posTopBtn.classList.toggle('on', on));
+  const syncPosBtn = () => posTopBtn.classList.toggle('hidden', !state.gen.characters.length);
+  events.on('gen', (p) => { if (p.characters || p.reload) syncPosBtn(); });
+  syncPosBtn();
   let zoom = 1, panX = 0, panY = 0;
   const applyZoom = () => { img.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`; };
   viewer.addEventListener('wheel', (e) => {

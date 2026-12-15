@@ -1,5 +1,7 @@
-// Colour box: a foldable panel at the top right of the canvas with a triangular HSV colour wheel
+// Colour box: a foldable panel in the tool options (sidebar) with a triangular HSV colour wheel
 // (hue ring + saturation/value triangle), hex input, foreground/background, recent colours and palettes.
+// It edits the brush colour, or — with tools that have colour slots (text, bubble, shapes, FX) — the
+// slot that is selected.
 
 import { h, clear, clamp, hexToRgb, rgbToHex, rgbToHsv, hsvToRgb } from '../util.js';
 import { select } from '../ui/widgets.js';
@@ -14,6 +16,32 @@ export const PALETTES = {
   vivid: ['Vivid', ['#ff1744', '#ff5252', '#ff9100', '#ffc400', '#ffea00', '#76ff03', '#00e676', '#1de9b6', '#00e5ff', '#2979ff', '#3d5afe', '#651fff', '#d500f9', '#f50057']],
   greys: ['Greys', ['#000000', '#141414', '#262626', '#3a3a3a', '#4d4d4d', '#666666', '#808080', '#999999', '#b3b3b3', '#cccccc', '#e0e0e0', '#f0f0f0', '#ffffff']],
 };
+
+// ------------------------------------------------------------------ colour slots (tool colours edited by the wheel)
+let target = null;   // { key, label, get(), set(hex) } — null: the brush colour
+let box = null;
+const markSlots = () => document.querySelectorAll('.color-slot').forEach((x) => x.classList.toggle('on', x.dataset.key === target?.key));
+/** A colour swatch in a tool's options; click it and the colour wheel edits that colour. */
+export function colorSlot(key, value, onInput, title = 'Colour') {
+  let val = value;
+  const b = h('button.color-slot', { type: 'button', title: `${title} — click, then choose it with the colour wheel`, style: { background: val }, dataset: { key } });
+  const bind = (sync = true) => {
+    target = { key, label: title, get: () => val, set: (hex) => { val = hex; b.style.background = hex; onInput(hex); } };
+    markSlots();
+    if (sync) box?.sync();
+  };
+  b.addEventListener('click', () => bind());
+  b._bind = bind;
+  if (target?.key === key) bind(false);   // panel re-rendered: keep editing the same colour
+  return b;
+}
+/** After a tool panel is drawn: keep the selected slot, else select the first one (or the brush colour). */
+export function autoColorTarget(container) {
+  const slots = [...container.querySelectorAll('.color-slot')];
+  if (!slots.length) { if (target) { target = null; box?.sync(); } return; }
+  if (!slots.some((x) => x.dataset.key === target?.key)) slots[0]._bind();
+  else { markSlots(); box?.sync(true); }
+}
 
 /** Triangular HSV wheel. getHsv/setHsv work in {h: 0..360, s: 0..1, v: 0..1}. */
 function triangleWheel(size, { getHsv, onInput, onCommit }) {
@@ -104,40 +132,51 @@ function triangleWheel(size, { getHsv, onInput, onCommit }) {
 }
 
 export function buildColorBox(E, { open = true, onToggle } = {}) {
-  let hsv = (() => { const c = hexToRgb(brushState.fg); return rgbToHsv(c.r, c.g, c.b); })();
+  const cur = () => (target ? target.get() : brushState.fg);
+  const addRecent = (hex) => { brushState.recent = [hex, ...brushState.recent.filter((c) => c !== hex)].slice(0, 14); saveBrush(); };
+  const apply = (hex) => { if (target) { target.set(hex); addRecent(hex); sync(); } else setFg(hex); };
+  let hsv = (() => { const c = hexToRgb(cur()); return rgbToHsv(c.r, c.g, c.b); })();
   let dragging = false;
   const fgSw = h('span.cb-fg'), bgSw = h('span.cb-bg');
   const hexLbl = h('span.cbx-hex');
   const chev = h('span.tb-chev');
-  const head = h('div.cbx-head', { title: 'Colour picker — click to fold / unfold' }, h('span.cbx-stack', fgSw, bgSw), h('b', '🎨 Colour'), hexLbl, h('span.grow'), chev);
+  const titleEl = h('b', '🎨 Colour');
+  const stack = h('span.cbx-stack', fgSw, bgSw);
+  const head = h('div.cbx-head', { title: 'Colour picker — click to fold / unfold' }, stack, titleEl, hexLbl, h('span.grow'), chev);
   const wheel = triangleWheel(196, {
     getHsv: () => hsv,
-    onInput: (n) => { dragging = true; hsv = n; const c = hsvToRgb(n.h, n.s, n.v); brushState.fg = rgbToHex(c.r, c.g, c.b); paintSwatches(); E.emit('color'); },
-    onCommit: () => { dragging = false; setFg(brushState.fg); renderLists(); },
+    onInput: (n) => {
+      dragging = true; hsv = n; const c = hsvToRgb(n.h, n.s, n.v), hex = rgbToHex(c.r, c.g, c.b);
+      if (target) target.set(hex); else { brushState.fg = hex; E.emit('color'); }
+      paintSwatches();
+    },
+    onCommit: () => { dragging = false; if (target) addRecent(target.get()); else setFg(brushState.fg); renderLists(); },
   });
-  const hexInp = h('input.field.cbx-hexin', { value: brushState.fg, spellcheck: false, title: 'Hex colour' });
-  hexInp.addEventListener('change', () => { const v = hexInp.value.trim().replace('#', ''); if (/^[0-9a-f]{6}$/i.test(v) || /^[0-9a-f]{3}$/i.test(v)) setFg('#' + (v.length === 3 ? v.replace(/./g, '$&$&') : v).toLowerCase()); else hexInp.value = brushState.fg; });
+  const hexInp = h('input.field.cbx-hexin', { value: cur(), spellcheck: false, title: 'Hex colour' });
+  hexInp.addEventListener('change', () => { const v = hexInp.value.trim().replace('#', ''); if (/^[0-9a-f]{6}$/i.test(v) || /^[0-9a-f]{3}$/i.test(v)) apply('#' + (v.length === 3 ? v.replace(/./g, '$&$&') : v).toLowerCase()); else hexInp.value = cur(); });
   const fgBig = h('button.cbx-big.fg', { title: 'Foreground (paints)' }), bgBig = h('button.cbx-big.bg', { title: 'Background — click to swap (X)', on: { click: swapColors } });
   const recentEl = h('div.cbx-swatches'), palEl = h('div.cbx-swatches');
   const palSel = select(Object.entries(PALETTES).map(([id, [label]]) => [id, label]), brushState.paletteSet || 'custom', (v) => { brushState.paletteSet = v; saveBrush(); renderLists(); }, '.field.small-field');
   const body = h('div.cbx-body',
     h('div.cbx-wheel', wheel.el),
-    h('div.row.cbx-row', h('span.cbx-pair', fgBig, bgBig), hexInp,
-      h('button.icon-btn.sm', { title: 'Swap foreground / background (X)', on: { click: swapColors } }, '⇄'),
-      h('button.icon-btn.sm.cbx-bw', { title: 'Black / white (D)', on: { click: resetColors } }, 'B/W'),
-      h('button.icon-btn.sm', { title: 'Pick a colour from the image (I, or hold Alt with the brush)', on: { click: () => pickerPreset() } }, '💧')),
+    h('div.row.cbx-row', h('span.cbx-pair.brush-only', fgBig, bgBig), hexInp,
+      h('button.icon-btn.sm.brush-only', { title: 'Swap foreground / background (X)', on: { click: swapColors } }, '⇄'),
+      h('button.icon-btn.sm.cbx-bw', { title: 'Black / white (D)', on: { click: () => (target ? apply(cur().toLowerCase() === '#000000' ? '#ffffff' : '#000000') : resetColors()) } }, 'B/W'),
+      h('button.icon-btn.sm.brush-only', { title: 'Pick a colour from the image (I, or hold Alt with the brush)', on: { click: () => pickerPreset() } }, '💧')),
     h('div.cbx-label', 'Recent'), recentEl,
     h('div.row.cbx-row', h('span.cbx-label.grow', 'Palette'), palSel), palEl);
   const el = h('div.ed-colorbox', head, body);
 
   function paintSwatches() {
-    fgSw.style.background = fgBig.style.background = brushState.fg;
+    fgSw.style.background = fgBig.style.background = target ? cur() : brushState.fg;
     bgSw.style.background = bgBig.style.background = brushState.bg;
-    hexLbl.textContent = brushState.fg.toUpperCase();
-    if (document.activeElement !== hexInp) hexInp.value = brushState.fg;
+    hexLbl.textContent = cur().toUpperCase();
+    titleEl.textContent = target ? `🎨 ${target.label}` : '🎨 Colour';
+    el.classList.toggle('slot-mode', !!target);
+    if (document.activeElement !== hexInp) hexInp.value = cur();
   }
   function swatch(c, extra = {}) {
-    return h('button.cbx-sw' + (c.toLowerCase() === brushState.fg.toLowerCase() ? '.on' : ''), { style: { background: c }, title: extra.title || c, on: { click: () => setFg(c), ...(extra.on || {}) } });
+    return h('button.cbx-sw' + (c.toLowerCase() === cur().toLowerCase() ? '.on' : ''), { style: { background: c }, title: extra.title || c, on: { click: () => apply(c), ...(extra.on || {}) } });
   }
   function renderLists() {
     clear(recentEl); clear(palEl);
@@ -147,11 +186,11 @@ export function buildColorBox(E, { open = true, onToggle } = {}) {
       brushState.palette.forEach((c, i) => palEl.append(swatch(c, {
         title: `${c} · right-click to replace with the current colour, middle-click to remove`,
         on: {
-          contextmenu: (e) => { e.preventDefault(); brushState.palette[i] = brushState.fg; saveBrush(); renderLists(); },
+          contextmenu: (e) => { e.preventDefault(); brushState.palette[i] = cur(); saveBrush(); renderLists(); },
           auxclick: (e) => { if (e.button === 1) { e.preventDefault(); brushState.palette.splice(i, 1); saveBrush(); renderLists(); } },
         },
       })));
-      if (brushState.palette.length < 32) palEl.append(h('button.cbx-sw.add', { title: 'Add the current colour', on: { click: () => { brushState.palette.push(brushState.fg); saveBrush(); renderLists(); } } }, '+'));
+      if (brushState.palette.length < 32) palEl.append(h('button.cbx-sw.add', { title: 'Add the current colour', on: { click: () => { brushState.palette.push(cur()); saveBrush(); renderLists(); } } }, '+'));
     } else for (const c of PALETTES[set][1]) palEl.append(swatch(c));
   }
   function setOpen(v) {
@@ -161,16 +200,17 @@ export function buildColorBox(E, { open = true, onToggle } = {}) {
     if (open) wheel.draw();
   }
   head.addEventListener('click', () => { setOpen(!open); onToggle?.(open); });
-  E.on('color', () => {
+  function sync() {
     paintSwatches();
-    if (!dragging) {
-      const c = hexToRgb(brushState.fg), n = rgbToHsv(c.r, c.g, c.b);
-      // keep the hue when the colour is grey / black (hue is undefined there)
-      hsv = { h: n.s > 0.001 && n.v > 0.001 ? n.h : hsv.h, s: n.v > 0.001 ? n.s : hsv.s, v: n.v };
-      if (open) wheel.draw();
-      renderLists();
-    }
-  });
+    if (dragging) return;
+    const c = hexToRgb(cur()), n = rgbToHsv(c.r, c.g, c.b);
+    // keep the hue when the colour is grey / black (hue is undefined there)
+    hsv = { h: n.s > 0.001 && n.v > 0.001 ? n.h : hsv.h, s: n.v > 0.001 ? n.s : hsv.s, v: n.v };
+    if (open) wheel.draw();
+    renderLists();
+  }
+  E.on('color', () => { if (!target) sync(); else paintSwatches(); });
   paintSwatches(); renderLists(); setOpen(open);
-  return { el, setOpen };
+  box = { sync };
+  return { el, setOpen, sync };
 }

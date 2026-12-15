@@ -33,7 +33,7 @@ rz.addEventListener('pointerdown', (e) => {
 
 // global shortcuts
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.getElementById('editor').hidden) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) {   // the sidebar routes it to the canvas while that is open
     e.preventDefault();
     events.emit('generate');
   }

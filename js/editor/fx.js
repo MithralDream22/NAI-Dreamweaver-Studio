@@ -1,6 +1,7 @@
 // Motion & Impact FX — motion lines, smears, impact spikes, shockwaves, tremble marks.
 // Geometry and rendering ported from the "Motion & Impact FX" userscript.
 
+import { colorSlot } from './colorBox.js';
 import { h, clamp, hexToRgb, rgbToHex, lsGet, lsSet, debounce } from '../util.js';
 import { slider, switchEl, seg } from '../ui/widgets.js';
 
@@ -374,7 +375,7 @@ export const fxTool = {
     el.append(h('p.small.muted', MODES.find((m) => m[0] === mode)[3]),
       h('div.row', h('span.small.muted', 'Commit to'), seg([['new', 'New layer'], ['active', 'Active layer']], target, (v) => { target = v; save(); })));
     const u = (o, k) => (v) => { o[k] = v; save(); };
-    const color = (label, o, k) => h('div.row', h('span.small.muted.grow', label), h('input', { type: 'color', value: o[k], on: { input: (e) => u(o, k)(e.target.value) } }));
+    const color = (label, o, k) => h('div.row', h('span.small.muted.grow', label), colorSlot(`fx:${mode}:${k}`, o[k], u(o, k), `${label} colour`));
     const box = h('div.col');
     if (mode === 'MOTION') box.append(color('Ink', motion, 'color'), h('div.row', seg([['dual', 'Thin–thick–thin'], ['whip', 'Thick → thin']], motion.taper, u(motion, 'taper'))),
       slider('Width', 1, 30, 0.5, motion.maxWidth, u(motion, 'maxWidth')), slider('Echo lines', 1, 6, 1, motion.echoes, u(motion, 'echoes')), slider('Spacing', 2, 40, 1, motion.echoSpacing, u(motion, 'echoSpacing')), slider('Opacity', 0.05, 1, 0.01, motion.opacity, u(motion, 'opacity')));

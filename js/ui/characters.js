@@ -8,17 +8,16 @@ import { seg } from './widgets.js';
 
 const charLabel = (c, i) => c.name?.trim() || `Character ${i + 1}`;
 
-/** opts.positions === false: no position controls (the canvas editor has its own all-in-one position view). */
+/** Character list. Positions are not set per character: 📍 Positions opens one view with every
+ *  character on the image (main view, or the canvas when it is open). */
 export function charactersPanel(sectionEl, opts = {}) {
-  const showPos = opts.positions !== false;
   const root = h('div.col');
   const list = h('div.col');
   const ixWrap = h('div.col');
-  const posMode = seg([['ai', "AI's choice"], ['manual', 'Manual positions']], state.gen.useCoords ? 'manual' : 'ai',
-    (v) => { setGen({ useCoords: v === 'manual' }); render(); }, '.block');
   const addBtn = h('button.btn.small', { on: { click: (e) => addMenu(e.currentTarget) } }, '＋ Character');
   const ixBtn = h('button.btn.small', { on: { click: () => editInteraction(null) } }, '⇄ Interaction');
-  root.append(h('div.row', addBtn, ixBtn, h('span.grow'), opts.extra || h('span.small.muted', { title: 'Characters are sent in this order' }, 'drag ⠿ to reorder')), posMode, list, ixWrap);
+  const posBtn = h('button.btn.small', { title: 'Show every character on the image and drag them into place', on: { click: () => events.emit('positions', true) } }, '📍 Positions');
+  root.append(h('div.row.wrap', addBtn, ixBtn, h('span.grow'), posBtn), list, ixWrap);
 
   function addMenu(anchor) {
     const add = (prompt) => {
@@ -41,8 +40,8 @@ export function charactersPanel(sectionEl, opts = {}) {
     const g = state.gen;
     const model = modelByKey(g.modelKey);
     const free = model.caps.freeformPosition;
-    posMode.classList.toggle('hidden', !g.characters.length || !showPos);
-    posMode.set(g.useCoords ? 'manual' : 'ai');
+    posBtn.classList.toggle('hidden', !g.characters.length);
+    posBtn.textContent = g.useCoords ? '📍 Positions · manual' : '📍 Positions · AI';
     clear(list);
     g.characters.forEach((c, i) => list.append(card(c, i, free)));
     renderInteractions();
@@ -68,7 +67,7 @@ export function charactersPanel(sectionEl, opts = {}) {
         h('button.icon-btn.sm', { title: 'Interaction with another character', on: { click: () => editInteraction(null, c.id) } }, '⇄'),
         h('button.icon-btn.sm', { title: 'Undesired content for this character', on: { click: () => ucWrap.classList.toggle('hidden') } }, '⊘'),
         h('button.icon-btn.sm', { title: 'More', on: { click: (e) => cardMenu(e.currentTarget, c, i) } }, '⋯')),
-      h('div.char-body', pe.el, ucWrap, g.useCoords && showPos ? positionPicker(c, i, free) : null));
+      h('div.char-body', pe.el, ucWrap));
     // drag reorder
     handle.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-ndws-char', c.id); e.dataTransfer.effectAllowed = 'move'; });
     el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-ndws-char')) { e.preventDefault(); el.classList.add('drag-over'); } });
@@ -112,44 +111,6 @@ export function charactersPanel(sectionEl, opts = {}) {
     touchGen('characters'); render();
   }
 
-  function positionPicker(c, i, free) {
-    if (!free) {
-      const grid = h('div.pos-grid', { title: 'Character position (5×5 grid)' });
-      for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) {
-        const cx = 0.1 + x * 0.2, cy = 0.1 + y * 0.2;
-        const on = Math.abs(c.x - cx) < 0.05 && Math.abs(c.y - cy) < 0.05;
-        grid.append(h('button' + (on ? '.on' : ''), {
-          type: 'button', title: `${'ABCDE'[x]}${y + 1}`,
-          on: { click: () => { c.x = +cx.toFixed(1); c.y = +cy.toFixed(1); touchGen('characters'); render(); } },
-        }));
-      }
-      return h('div.row', h('span.label', 'Position'), grid);
-    }
-    // V5: free positioning pad shared by all characters
-    const pad = h('div.pos-free', { style: { '--ar': `${state.gen.width}/${state.gen.height}`, maxWidth: '160px' }, title: 'Drag the dot to place this character' });
-    state.gen.characters.forEach((o, j) => {
-      if (!o.enabled && o !== c) return;
-      const dot = h('div.dot' + (o === c ? '.me' : ''), { style: { left: o.x * 100 + '%', top: o.y * 100 + '%' } }, (o.name || '').slice(0, 3) || String(j + 1));
-      if (o === c) {
-        dot.addEventListener('pointerdown', (e) => {
-          e.preventDefault(); dot.setPointerCapture(e.pointerId);
-          const move = (ev) => {
-            const r = pad.getBoundingClientRect();
-            c.x = +clamp((ev.clientX - r.left) / r.width, 0, 1).toFixed(3);
-            c.y = +clamp((ev.clientY - r.top) / r.height, 0, 1).toFixed(3);
-            dot.style.left = c.x * 100 + '%'; dot.style.top = c.y * 100 + '%';
-          };
-          const up = () => { dot.removeEventListener('pointermove', move); touchGen('characters'); };
-          dot.addEventListener('pointermove', move);
-          dot.addEventListener('pointerup', up, { once: true });
-        });
-      }
-      pad.append(dot);
-    });
-    return h('div.row', { style: { alignItems: 'flex-start' } }, h('span.label', 'Position'), pad);
-  }
-
-  // ------------------------------------------------------------- interactions list
   function renderInteractions() {
     const g = state.gen;
     clear(ixWrap);
@@ -254,7 +215,7 @@ export function charactersPanel(sectionEl, opts = {}) {
     toast(`Added ${chunk.name}${outfit ? ' (' + outfit.name + ')' : ''}.`, { kind: 'ok', ms: 1600 });
   }
 
-  events.on('gen', (p, src) => { if (src !== 'self' && (p.modelKey || p.characters === 'reload' || p.reload || p.width || p.height)) render(); });
+  events.on('gen', (p, src) => { if (src !== 'self' && (p.modelKey || p.characters === 'reload' || p.reload || p.width || p.height || p.useCoords != null)) render(); });
   events.on('chunk:addCharacter', addFromChunk);
   render();
   return root;

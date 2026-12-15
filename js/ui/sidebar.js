@@ -5,7 +5,7 @@ import { h, clear, toast, clamp } from '../util.js';
 import { state, events, setGen, setUi, saveChunkList } from '../state.js';
 import { MODELS, visibleModels, modelByKey, RESOLUTIONS, SAMPLERS, NOISE_SCHEDULES, snap64, MAX_PIXELS } from '../api/models.js';
 import { createPromptEditor } from './promptEditor.js';
-import { slider, switchEl, seg, select, section } from './widgets.js';
+import { slider, switchEl, seg, select, section, strengthSlider } from './widgets.js';
 import { charactersPanel } from './characters.js';
 import { vibesPanel, refsPanel } from './references.js';
 import * as gen from '../generate.js';
@@ -14,6 +14,9 @@ import { openTagLibrary } from './taglib.js';
 import { toggleChunks } from './chunks.js';
 import { openEditor } from '../editor/editor.js';
 import { needsStitch, shrunkSize } from '../regions.js';
+
+/** Canvas mode: while the canvas editor is open it borrows this sidebar (see enterCanvasMode). */
+export const sidebarCanvas = { enter() {}, exit() {}, setTab() {}, refresh() {}, active: false, tab: 'prompt' };
 
 export function buildSidebar(root) {
   const g = state.gen;
@@ -173,7 +176,7 @@ export function buildSidebar(root) {
   const baseCard = h('div.card.col.hidden');
   function renderBase() {
     clear(baseCard);
-    baseCard.classList.toggle('hidden', !gen.base.canvas);
+    baseCard.classList.toggle('hidden', !gen.base.canvas || !!canvas);
     if (!gen.base.canvas) return;
     const thumb = h('canvas', { style: { width: '88px', borderRadius: '6px', flex: 'none', background: '#0003' } });
     const tw = 176, th = Math.round(tw * gen.base.canvas.height / gen.base.canvas.width);
@@ -200,7 +203,7 @@ export function buildSidebar(root) {
       h('div.row', h('span.label', hasMask ? 'Inpaint' : 'Image2Image'), h('span.grow'),
         h('span.small.muted', big ? `${bw}×${bh}` : `${snap64(bw)}×${snap64(bh)}`)),
       h('div.row', { style: { alignItems: 'flex-start' } }, thumb, h('div.col.grow',
-        slider('Strength', 0.01, 0.99, 0.01, state.gen.i2i.strength, (v) => { state.gen.i2i.strength = v; setGen({ i2i: state.gen.i2i }, 'self'); }),
+        strengthSlider(hasMask, state.gen.i2i, () => { setGen({ i2i: state.gen.i2i }, 'self'); updateCost(); }),
         hasMask ? switchEl('Color correct', state.gen.i2i.colorCorrect, (v) => { state.gen.i2i.colorCorrect = v; setGen({ i2i: state.gen.i2i }, 'self'); })
           : slider('Noise', 0, 0.99, 0.01, state.gen.i2i.noise, (v) => { state.gen.i2i.noise = v; setGen({ i2i: state.gen.i2i }, 'self'); }))),
       stitchBox,
@@ -248,6 +251,7 @@ export function buildSidebar(root) {
   const progress = h('div.progress.hidden', h('i'));
   const foot = h('div.sb-foot', progress, h('div.row', genBtn, cancelBtn));
   function updateCost() {
+    if (canvas) { const c = canvas.costInfo(); genBtn.firstChild.textContent = c.label; costEl.textContent = c.cost; return; }
     const est = gen.costEstimate();
     const mode = gen.base.canvas ? (gen.maskHasContent(gen.base.mask) ? 'Inpaint' : 'Img2Img') : '';
     genBtn.firstChild.textContent = mode ? `✨ ${mode}` : '✨ Generate';
@@ -255,6 +259,7 @@ export function buildSidebar(root) {
   }
   async function runGenerate() {
     if (gen.isRunning()) return;
+    if (canvas) { if (innerWidth <= 900) document.body.classList.remove('sb-open'); canvas.generate(); return; }
     const rec = await gen.generate();
     if (rec) { events.emit('show', rec); if (innerWidth <= 900) document.body.classList.remove('sb-open'); }
   }
@@ -288,9 +293,48 @@ export function buildSidebar(root) {
     secVibes.classList.toggle('dim', !m.caps.vibeTransfer);
   }
 
-  root.append(head, h('div.sb-body',
+  const canvasSlot = h('div.col.hidden');
+  const body = h('div.sb-body',
     h('div.col', h('div.row', h('span.label', 'Model'), h('span.grow'), usageRing, effortRow), modelSel, capsHint),
-    promptCard, resCard, baseCard, secChars, secVibes, secRefs, secSettings), foot);
+    promptCard, resCard, baseCard, canvasSlot, secChars, secVibes, secRefs, secSettings);
+  const toolBody = h('div.sb-body.sb-tool.hidden');
+  // phones: the canvas top bar is covered by the sidebar, so the prompt ⇄ tool switch is repeated here
+  const mobileTabs = seg([['prompt', '✎ Prompt'], ['tool', '🛠 Tool options']], 'prompt', (v) => setTab(v), '.block.sb-canvas-tabs');
+  root.append(head, mobileTabs, body, toolBody, foot);
+
+  // ---------------------------------------------------------- canvas mode
+  // The canvas editor shows this sidebar instead of a panel of its own: the prompt tab is the usual
+  // sidebar with the canvas card (strength, area) in place of resolution / base image; the tool tab
+  // holds the options of the selected canvas tool.
+  let canvas = null;
+  function setTab(t) {
+    sidebarCanvas.tab = t;
+    body.classList.toggle('hidden', !!canvas && t === 'tool');
+    toolBody.classList.toggle('hidden', !canvas || t !== 'tool');
+    mobileTabs.set(t);
+    events.emit('sidebarTab', t);
+  }
+  Object.assign(sidebarCanvas, {
+    enter(hooks) {
+      canvas = hooks; sidebarCanvas.active = true;
+      document.body.classList.add('canvas-mode');
+      clear(canvasSlot); canvasSlot.append(hooks.card); canvasSlot.classList.remove('hidden');
+      clear(toolBody); toolBody.append(hooks.toolPanel);
+      resCard.classList.add('hidden'); baseCard.classList.add('hidden');
+      setTab(sidebarCanvas.tab || 'prompt');
+      updateCost();
+    },
+    exit() {
+      canvas = null; sidebarCanvas.active = false;
+      document.body.classList.remove('canvas-mode');
+      canvasSlot.classList.add('hidden'); clear(canvasSlot);
+      resCard.classList.remove('hidden'); renderBase();
+      setTab('prompt');
+      updateCost();
+    },
+    setTab,
+    refresh: () => updateCost(),
+  });
 
   // ---------------------------------------------------------- wiring
   syncModel(); syncRes(); renderSettings(); renderBase(); updateCost(); syncUsage(); syncTextNote(); syncStyles();
@@ -313,6 +357,7 @@ export function buildSidebar(root) {
   events.on('settings', (p) => { if (p.showCurated != null) syncModel(); if (p.v5InpaintIgnoreRefs != null) { syncEffortNote(); syncModel(); updateCost(); } });
   events.on('base', () => { renderBase(); syncEffortNote(); updateCost(); });
   events.on('subscription', () => { updateCost(); syncUsage(); });
+  events.on('inpaintContext', () => { syncEffortNote(); syncModel(); renderSettings(); updateCost(); });
   events.on('running', (on) => {
     genBtn.disabled = on; cancelBtn.classList.toggle('hidden', !on); progress.classList.toggle('hidden', !on);
   });

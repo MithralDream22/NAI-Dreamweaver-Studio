@@ -13,7 +13,7 @@ import * as gen from '../generate.js';
 import { seg } from '../ui/widgets.js';
 
 import { brushTool } from './brush.js';
-import { buildColorBox } from './colorBox.js';
+import { buildColorBox, autoColorTarget } from './colorBox.js';
 import { maskTool, maskDisplay, maskOp } from './mask.js';
 import { areaTool, drawAreaOverlay, areaOf, currentPlan } from './area.js';
 import { selectTool, pasteFromClipboard } from './select.js';
@@ -26,14 +26,15 @@ import { guides, rulerTool } from './guides.js';
 import { stampsTool } from './stamps.js';
 import { openExtend } from './extend.js';
 import { drawPerspectiveWarp } from './transform.js';
-import { buildPromptPanel } from './promptPanel.js';
+import { buildCanvasCard } from './promptPanel.js';
+import { sidebarCanvas } from '../ui/sidebar.js';
 import { projectBytes, openProjectBytes, openExportDialog } from './project.js';
 
 const MAX_UNDO = 40;
 
 export const E = new Emitter();
 let built = false;
-let root, viewEl, viewCv, vctx, toolBox, tbHead, tbQuick, tbDetail, colorBox, layersEl, hudEl, statusEl, titleEl, ribbonEl, posBox, posBtn, promptPanel;
+let root, viewEl, viewCv, vctx, toolPanel, tbHead, tbQuick, tbDetail, colorBox, layersEl, hudEl, statusEl, titleEl, ribbonEl, posBox, posBtn, promptPanel, tabSeg;
 const edUi = Object.assign({ toolOpen: true, colorOpen: innerWidth > 900 }, (() => { try { return JSON.parse(localStorage.getItem('ndws.edui.v1')) || {}; } catch { return {}; } })());
 const saveEdUi = () => { try { localStorage.setItem('ndws.edui.v1', JSON.stringify(edUi)); } catch {} };
 let drawQueued = false;
@@ -226,7 +227,7 @@ E.viewEl = () => viewEl;
 E.status = (t) => { statusEl.textContent = t || ''; };
 E.refreshPanel = () => renderPanel();
 E.refreshOptions = () => renderQuick();
-E.unfoldTools = () => { if (!edUi.toolOpen) { edUi.toolOpen = true; saveEdUi(); renderPanel(); } };
+E.unfoldTools = () => showSideTab('tool');
 let hudAnchor = null;
 E.setHud = (content, anchorDoc) => {
   if (!hudEl) return;
@@ -385,8 +386,8 @@ function statusPos() {
 E.fit = () => {
   const cw = viewEl.clientWidth, ch = viewEl.clientHeight;
   // keep the image clear of the floating tool and colour boxes when there is room for it
-  let left = toolBox && !toolBox.classList.contains('hidden') ? toolBox.offsetWidth + 16 : 0;
-  let right = colorBox && !colorBox.el.classList.contains('hidden') ? colorBox.el.offsetWidth + 16 : 0;
+  let left = 0;
+  let right = 0;
   if (cw - left - right < cw * 0.55) left = right = 0;
   const aw = cw - left - right;
   const z = Math.min((aw - 40) / E.doc.w, (ch - 40) / E.doc.h, 4);
@@ -562,7 +563,7 @@ function renderPosBox() {
   const free = modelByKey(state.gen.modelKey).caps.freeformPosition;
   posBox.append(
     h('b', '👥 Character positions'),
-    !posChars().length ? h('div.small.muted', 'No enabled characters. Add them in the prompt panel.') : null,
+    !posChars().length ? h('div.small.muted', 'No enabled characters. Add them under Characters in the sidebar.') : null,
     seg([['ai', "AI's choice"], ['manual', 'Manual']], state.gen.useCoords ? 'manual' : 'ai', (v) => { setGen({ useCoords: v === 'manual' }); events.emit('gen', { characters: 'reload' }); E.requestDraw(); }),
     h('div.small.muted', free ? 'Drag the pins anywhere (V5 free positioning).' : 'Drag the pins; they snap to the 5×5 grid of V4 / V4.5.'),
     h('button.btn.small', { on: { click: () => toggleCharPos(false) } }, 'Done (Esc)'));
@@ -576,6 +577,7 @@ export function toggleCharPos(on = !E.charPos) {
   E.requestDraw();
 }
 events.on('gen', (p) => { if (E.charPos && (p.characters || p.modelKey || p.useCoords != null)) { renderPosBox(); E.requestDraw(); } });
+events.on('positions', (on) => { if (root && !root.hidden) toggleCharPos(on); });
 
 // ------------------------------------------------------------------ helpers for tools
 
@@ -594,6 +596,8 @@ export function bakeObj(o, label = 'Stamp copy') {
 
 // ------------------------------------------------------------------ tools
 
+let inPanel = false;
+const COLOR_TOOLS = new Set(['brush', 'text', 'bubble', 'shapes', 'fx']);
 const TOOLS = [brushTool, maskTool, areaTool, selectTool, moveTool, textTool, bubbleTool, shapesTool, stampsTool, fxTool, recompTool, rulerTool];
 export function setTool(id) {
   const t = E.tools[id];
@@ -614,20 +618,23 @@ E.setTool = setTool;
 /** Tool options live in a floating box over the canvas that folds open downwards (no inner scrolling
  *  unless it would run past the bottom of the view). Quick settings first, details below. */
 function renderPanel() {
-  if (!toolBox || !E.doc) return;
+  if (!toolPanel || !E.doc) return;
   const t = E.tool;
   if (!t) return;
   clear(tbHead);
-  tbHead.append(h('span.tb-ic', t.icon), h('b.tb-title', t.label), t.key ? h('kbd', t.key) : null, h('span.grow'),
-    t.help ? h('button.icon-btn.sm', { title: 'How it works', on: { click: (e) => { e.stopPropagation(); toast(t.help, { ms: 10000 }); } } }, '?') : null,
-    h('span.tb-chev', { title: edUi.toolOpen ? 'Fold up' : 'Unfold' }, edUi.toolOpen ? '▴' : '▾'));
-  toolBox.classList.toggle('folded', !edUi.toolOpen);
-  const keep = tbDetail.parentElement.scrollTop;
-  renderQuick();
+  tbHead.append(h('span.tb-ic', t.icon), h('b.tb-title', t.label + ' options'), t.key ? h('kbd', t.key) : null, h('span.grow'),
+    t.help ? h('button.icon-btn.sm', { title: 'How it works', on: { click: (e) => { e.stopPropagation(); toast(t.help, { ms: 10000 }); } } }, '?') : null);
+  const sc = toolPanel.parentElement, keep = sc?.scrollTop || 0;
+  inPanel = true; renderQuick(); inPanel = false;
+  // tools that paint with colours get the colour wheel in their options (after the quick settings)
+  if (COLOR_TOOLS.has(t.id)) { if (colorBox.el.nextSibling !== tbDetail) toolPanel.insertBefore(colorBox.el, tbDetail); }
+  else colorBox.el.remove();
   clear(tbDetail);
   t.panel?.(tbDetail);
   tbDetail.classList.toggle('hidden', !tbDetail.childElementCount);
-  tbDetail.parentElement.scrollTop = keep;
+  autoColorTarget(toolPanel);
+  if (sc) sc.scrollTop = keep;
+  syncTabLabel();
   E.emit('panel');
 }
 function renderQuick() {
@@ -635,6 +642,7 @@ function renderQuick() {
   clear(tbQuick);
   E.tool?.options?.(tbQuick);
   tbQuick.classList.toggle('hidden', !tbQuick.childElementCount);
+  if (!inPanel && toolPanel) autoColorTarget(toolPanel);
 }
 
 // ------------------------------------------------------------------ build UI
@@ -645,18 +653,22 @@ function build() {
   titleEl = h('span.title', 'Canvas');
   undoBtn = h('button.icon-btn', { title: 'Undo (Ctrl+Z)', on: { click: () => E.undo() } }, '↶');
   redoBtn = h('button.icon-btn', { title: 'Redo (Ctrl+Y)', on: { click: () => E.redo() } }, '↷');
-  posBtn = h('button.btn.small', { title: 'Show and move the character positions on the image', on: { click: () => toggleCharPos() } }, '👥 Positions');
+  posBtn = h('button.btn.small', { title: 'Show and move the character positions on the image', on: { click: () => toggleCharPos() } }, '📍 Positions');
+  tabSeg = seg(tabOpts, sidebarCanvas.tab || 'prompt', (v) => showSideTab(v));
+  tabSeg.classList.add('ed-tabs');
+  tabSeg.title = 'Swap the sidebar between the prompt and the options of the selected tool';
   const top = h('div.ed-top',
     h('button.btn.small', { title: 'Leave the canvas', on: { click: () => closeEditor() } }, '← Back'),
-    h('button.icon-btn', { title: 'Show / hide the prompt panel', on: { click: () => { if (innerWidth <= 900) root.classList.toggle('prompt-open'); else root.classList.toggle('prompt-collapsed'); E.requestDraw(); } } }, '✎'),
+    h('button.icon-btn', { title: 'Show / hide the sidebar', on: { click: () => toggleSidebar() } }, '◧'),
+    tabSeg,
     titleEl, undoBtn, redoBtn,
     h('button.icon-btn', { title: 'Fit to screen (Shift+F)', on: { click: () => E.fit() } }, '⤢'),
     h('button.icon-btn', { title: 'Zoom 100%', on: { click: () => { const r = viewEl.getBoundingClientRect(); E.zoomAt(r.width / 2, r.height / 2, 1 / E.view.zoom); } } }, '1:1'),
     h('span.grow'),
     guides.buttons(), posBtn,
-    h('button.btn.small', { title: 'Extend or crop the canvas to a NovelAI size', on: { click: () => extendFromEditor() } }, '⤡ Extend / crop'),
-    h('button.btn.small', { title: 'Use as Image2Image base in the sidebar and close', on: { click: () => useAsBase() } }, '🖼️ Use as base'),
-    h('button.btn.small', { title: 'Open a project (.xcf) or an image (Ctrl+O)', on: { click: () => openFromDisk() } }, '📂 Open'),
+    h('button.btn.small', { title: 'Extend or crop the canvas to a NovelAI size', on: { click: () => extendFromEditor() } }, '⤡ Extend'),
+    h('button.btn.small', { title: 'Use as Image2Image base in the sidebar and close', on: { click: () => useAsBase() } }, '🖼️ As base'),
+    h('button.btn.small', { title: 'Open a project (.xcf) or an image (Ctrl+O)', on: { click: () => openFromDisk() } }, '📂'),
     h('button.btn.small', { title: 'Save, export, history', on: { click: (e) => popupMenu(e.currentTarget, [
       { label: '💾 Save project (.xcf)   Ctrl+S', fn: () => saveProject(false) },
       { label: '💾 Save project as…   Ctrl+Shift+S', fn: () => saveProject(true) },
@@ -681,17 +693,16 @@ function build() {
   hudEl = h('div.ed-hud.hidden');
   statusEl = h('div.ed-status');
   posBox = h('div.pos-box.hidden');
-  tbHead = h('div.tb-head', { title: 'Fold / unfold the tool options' });
-  tbHead.addEventListener('click', () => { edUi.toolOpen = !edUi.toolOpen; saveEdUi(); renderPanel(); });
+  tbHead = h('div.tb-head');
   tbQuick = h('div.tb-quick');
   tbDetail = h('div.tb-detail');
-  toolBox = h('div.ed-toolbox', tbHead, h('div.tb-body', tbQuick, tbDetail));
+  toolPanel = h('div.ed-toolpanel', tbHead, tbQuick, tbDetail);
   colorBox = buildColorBox(E, { open: edUi.colorOpen, onToggle: (v) => { edUi.colorOpen = v; saveEdUi(); } });
-  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, toolBox, colorBox.el, hudEl, statusEl, posBox);
+  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, hudEl, statusEl, posBox);
   layersEl = h('div.ed-layers');
   const right = h('div.ed-right', layersEl);
-  promptPanel = buildPromptPanel({ onGenerate: runGenerate, onPositions: () => toggleCharPos(true), getDoc: () => E.doc, getPlan: () => currentPlan() });
-  root.append(top, ribbonEl, promptPanel.el, viewEl, right);
+  promptPanel = buildCanvasCard({ getDoc: () => E.doc, getPlan: () => currentPlan() });
+  root.append(top, ribbonEl, viewEl, right);
   buildLayersPanel(layersEl);
 
   viewCv.addEventListener('pointerdown', onPointerDown);
@@ -727,7 +738,7 @@ async function runGenerate() {
   const area = areaOf(E.doc);
   const region = area.mode !== 'whole' ? { mode: area.mode, rect: area.rect } : null;
   const rec = await gen.generate({ canvas: source, mask, region, action: mask ? 'infill' : 'img2img', kind: mask ? 'infill' : 'img2img' });
-  promptPanel.update();
+  promptPanel.update(); syncSidebar();
   if (!rec) return;
   events.emit('show', rec);
   const res = await blobToCanvas(rec.blob);
@@ -812,6 +823,9 @@ export async function closeEditor(force = false) {
   E.tool?.deactivate?.();
   if (E.charPos) toggleCharPos(false);
   root.hidden = true;
+  sidebarCanvas.exit();
+  gen.setInpaintContext(null);
+  document.body.classList.remove('canvas-sb-hidden');
   events.emit('editor', false);
   events.emit('gen', { reload: true, characters: 'reload' });
 }
@@ -837,14 +851,43 @@ export function openEditor({ canvas, mask = null, sourceId = null, meta = null, 
   E.tool?.deactivate?.();
   E.tool = null;
   setTool(mask ? 'mask' : 'brush');
-  promptPanel.open();
+  sidebarCanvas.enter({ card: promptPanel.el, toolPanel, costInfo: () => promptPanel.costInfo(), generate: () => runGenerate() });
+  tabSeg.set(sidebarCanvas.tab);
+  promptPanel.open(); syncSidebar();
   E.refreshPanel();
   E.changed();
   requestAnimationFrame(() => { E.fit(); viewEl.focus(); });
   E.emit('doc'); E.emit('layers');
 }
 E.on('doc', () => { if (titleEl && E.doc) titleEl.textContent = `Canvas · ${E.doc.w}×${E.doc.h}`; });
-E.on('mask', () => promptPanel?.update());
-E.on('area', () => promptPanel?.refreshArea());
+/** Mask / area changed: canvas card, inpaint context (V5 references, effort) and the Generate button. */
+function syncSidebar() {
+  if (!E.doc || root?.hidden) return;
+  gen.setInpaintContext(gen.maskHasContent(E.doc.mask));
+  sidebarCanvas.refresh();
+}
+E.on('mask', () => { promptPanel?.update(); syncSidebar(); });
+E.on('area', () => { promptPanel?.refreshArea(); syncSidebar(); });
+
+// ------------------------------------------------------------------ sidebar tabs (prompt ⇄ tool options)
+function showSideTab(t) {
+  if (document.body.classList.contains('canvas-sb-hidden')) document.body.classList.remove('canvas-sb-hidden');
+  if (innerWidth <= 900) document.body.classList.add('sb-open');
+  sidebarCanvas.setTab(t);
+  tabSeg?.set(t);
+  requestAnimationFrame(() => E.requestDraw());
+}
+function toggleSidebar() {
+  if (innerWidth <= 900) document.body.classList.toggle('sb-open');
+  else document.body.classList.toggle('canvas-sb-hidden');
+  requestAnimationFrame(() => E.requestDraw());
+}
+const tabOpts = [['prompt', '✎ Prompt', 'Prompt, characters, references and generation settings'], ['tool', '🛠 Tool options', 'Options of the selected tool']];
+function syncTabLabel() {
+  if (!tabSeg || !E.tool) return;
+  tabOpts[1][1] = `${E.tool.icon} ${E.tool.short || E.tool.label} options`;
+  tabSeg.set(sidebarCanvas.tab);
+}
+events.on('sidebarTab', (t) => tabSeg?.set(t));
 
 export { maskOp };

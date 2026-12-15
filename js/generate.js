@@ -30,7 +30,7 @@ export function setBase(canvas, { mask = null, sourceId = null, meta = null } = 
 }
 // Is the next generation an inpaint? The canvas editor reports its own mask while it is open.
 let baseMaskOn = false, inpaintCtx = null;
-export const setInpaintContext = (v) => { inpaintCtx = v; };
+export const setInpaintContext = (v) => { if (inpaintCtx === v) return; inpaintCtx = v; events.emit('inpaintContext', v); };
 const inpaintNow = () => (inpaintCtx ?? baseMaskOn);
 export function clearBase() { setBase(null); }
 export function maskHasContent(mask) {
@@ -281,19 +281,22 @@ export function costLabel(est, allowance = 'V5 allowance') {
 
 export function randomSeed() { return Math.floor(Math.random() * 4294967295); }
 
+/** Img2Img and Inpaint keep their own strength (defaults 0.7 and 1). */
+export const strengthFor = (inpaint, g = state.gen) => (inpaint ? (g.i2i.inpaintStrength ?? 1) : g.i2i.strength);
+
 export function costEstimate(opts = {}) {
   const g = state.gen;
   const { model, medium } = promptParts(g, { dry: true, inpaint: opts.inpaint ?? inpaintNow() });
   const sub = lastSubscription;
   let w = g.width, h = g.height, strength = 1;
   const src = opts.canvas || base.canvas;
-  if (opts.genSize) { w = opts.genSize.w; h = opts.genSize.h; strength = g.i2i.strength; }
+  const inpaint = opts.inpaint ?? inpaintNow();
+  if (opts.genSize) { w = opts.genSize.w; h = opts.genSize.h; strength = strengthFor(inpaint); }
   else if (src) {
     const plan = opts.canvas ? null : sidebarPlan();
     if (plan) { w = plan.gw; h = plan.gh; } else { w = snap64(src.width); h = snap64(src.height); }
-    strength = g.i2i.strength;
+    strength = strengthFor(inpaint);
   }
-  const inpaint = opts.inpaint ?? inpaintNow();
   const refs = prActive(g, model, inpaint) ? g.refs.filter((r) => r.enabled).length : 0;
   const vibes = model.caps.vibeTransfer && !refs && !inpaint ? g.vibes.filter((v) => v.enabled).length : 0;
   const est = estimateAnlas({ width: w, height: h, steps: medium ? 14 : g.steps, isOpus: !!sub?.isOpus, strength, preciseRefs: refs, vibes, medium, v5: model.family === 'v5' });
@@ -395,7 +398,7 @@ export async function generate(opts = {}) {
       cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus, transparent: g.transparent,
       characters: plan && fullCanvas ? chars.map((c) => ({ ...c, center: mapCenter(c.center, plan, fullCanvas.width, fullCanvas.height) })) : chars,
       interactions, useCoords: g.useCoords && chars.length > 0 ? true : undefined,
-      image, mask, strength: action === 'generate' ? undefined : g.i2i.strength, noise: g.i2i.noise, colorCorrect: g.i2i.colorCorrect,
+      image, mask, strength: action === 'generate' ? undefined : strengthFor(action === 'infill'), noise: g.i2i.noise, colorCorrect: g.i2i.colorCorrect,
       ...opts.extra,
     };
     job.director = action === 'infill' && !refsWhileInpainting(model) ? null : await directorPayload(model);

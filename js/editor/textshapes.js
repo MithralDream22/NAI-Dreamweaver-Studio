@@ -2,6 +2,7 @@
 // time; transform it (incl. perspective) like any object. Port of the "Text & Shapes Tools" userscript.
 // (Text and speech bubbles live in textTools.js.)
 
+import { colorSlot } from './colorBox.js';
 import { h, makeCanvas, lsGet, lsSet, debounce, clamp } from '../util.js';
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
 import { makeObj, drawObj, objBounds } from './editor.js';
@@ -21,7 +22,8 @@ function hitSub(p, sub) {
   }
   return null;
 }
-const colorInput = (value, onInput, title) => h('input.color-in', { type: 'color', value, title, on: { input: (e) => onInput(e.target.value) } });
+// colour swatches edited with the colour wheel above the tool options
+const colorInput = (value, onInput, title) => colorSlot('shape:' + title, value, onInput, title);
 function setParam(L, key, v, render) {
   E.coalesceStart('Edit ' + (L.sub === 'text' ? 'text' : 'shape'));
   L.params[key] = v;

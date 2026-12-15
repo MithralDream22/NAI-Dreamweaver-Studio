@@ -6,6 +6,7 @@
 //    shape (oval, rounded, box, thought cloud, shout burst, whisper), colours and a tail whose tip you drag.
 //  * Clicking outside finishes the box; a box left empty is removed.
 
+import { colorSlot } from './colorBox.js';
 import { h, makeCanvas, lsGet, lsSet, debounce, clamp } from '../util.js';
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
 import { objBounds } from './editor.js';
@@ -20,7 +21,8 @@ export function loadFonts() {
   document.head.append(h('link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=Bangers&family=Barlow:ital,wght@0,400;0,700;1,400;1,700&family=Caveat:wght@400;700&family=Comic+Neue:ital,wght@0,400;0,700;1,400;1,700&family=Merriweather:ital,wght@0,400;0,700;1,400;1,700&display=swap' }));
   document.fonts?.ready.then(() => { for (const L of E?.doc?.layers || []) if (L.sub === 'text' && L.params) refreshLayer(L); E?.changed(); });
 }
-const colorInput = (value, onInput, title) => h('input.color-in', { type: 'color', value, title, on: { input: (e) => onInput(e.target.value) } });
+// colour swatches edited with the colour wheel above the tool options
+const colorInput = (value, onInput, title) => colorSlot('text:' + title, value, onInput, title);
 
 // ------------------------------------------------------------------ settings
 
