@@ -42,7 +42,7 @@ NAI Dreamweaver Studio's own source code is GPL-3.0, because it contains code po
 ## Getting started
 
 1. Open the app (see [Running it](#running-it)).
-2. ⚙️ **Settings → NovelAI API key**: paste a persistent API token (NovelAI → Account Settings → *Get Persistent API Token*) and press **Check**. Your Anlas balance appears at the top.
+2. ⚙️ **Settings → NovelAI API key**: paste a persistent API token (NovelAI → Account Settings → *Get Persistent API Token*) and press **Check**. Your Anlas balance appears at the top left of the image view.
 3. Write a prompt and press **✨ Generate** or **Ctrl+Enter**.
 
 Everything stays in your browser: the key, history, stamps, chunks and settings. Nothing is sent anywhere except to NovelAI (generation) and, when you use the Tag Library, Danbooru / e621 (tag wikis).
@@ -78,7 +78,7 @@ NovelAI's image API allows requests from any web page, so no proxy is needed.
 
 ### Generation (laid out like the NovelAI website)
 
-- **Look:** opens in the NovelAI-inspired *NovelAI Night* theme (deep navy, pale gold). The nine TrueScribe themes are in Settings.
+- **Look:** opens in *NovelAI Night*, modelled on NovelAI's blue theme: navy panels, cards with a visible edge, dark prompt boxes, pale gold accents and orange text selection. The nine TrueScribe themes are in Settings.
 - **Models:** NAI Diffusion **V5 Full**, **V4.5 Full** and **V4 Full**. Curated models are hidden unless you switch on *Settings → Show Curated models*.
 - **V5 Full effort:** High (the normal model) or Medium (the distilled 14-step model, about 42% cheaper). Medium fixes steps, sampler and the Heavy undesired-content preset, as NovelAI does.
 - **Opus V5 allowance:** with a V5 model selected, a small ring next to the effort toggle empties as your Opus V5 allowance is used, with the percentage beside it. Hover it for the approximate images left and the daily refill.
@@ -95,7 +95,7 @@ NovelAI's image API allows requests from any web page, so no proxy is needed.
 - **Img2Img and Inpaint strength** are remembered separately: Img2Img starts at 0.7 (up to 0.99), Inpaint at 1 (up to 1, which redraws the masked area completely). The sliders move in 0.05 steps; type any 0.01 value into the box.
 - **Image settings:** steps, guidance, rescale, seed (random / reuse last), sampler, noise schedule, Variety+, transparent background (V5).
 - **Cost on the button:** free, uses the V5 allowance, or the Anlas estimate (NovelAI's own formula, including V5's 1.5× price).
-- **History** on the right: favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and settings back (not the seed — 🌱 copies that). If the prompt or undesired content contains a quality-tag set or an undesired-content preset of that model (in any order, also without the text tags), those tags are left out and the matching preset is switched on instead.
+- **History** on the right: a small badge on each thumbnail shows how it was made — Img2Img, Inpaint, Enhance, imported, Director Tools or canvas edit (plain text-to-image has none). Above the image, the Anlas balance sits on the left and the image's type, size and model on the right. Favourites, drag a thumbnail into Vibe Transfer / Precise Reference, right-click menu, ← / → to browse. Imported PNGs keep their NovelAI metadata, and ♻️ loads prompt, characters, interactions and settings back (not the seed — 🌱 copies that). If the prompt or undesired content contains a quality-tag set or an undesired-content preset of that model (in any order, also without the text tags), those tags are left out and the matching preset is switched on instead.
 - **Director Tools:** remove background, line art, sketch, colorize, emotion, declutter. Each entry shows its price for the current image: free on Opus up to 1 megapixel, otherwise priced like a 28-step generation of the image scaled into 1–3 MP; background removal always costs Anlas (3× that + 5).
 
 ### Prompt editor
@@ -141,7 +141,7 @@ One click on **✨ Enhance** upscales the current image with **V5 Full, High eff
 
 Open any image with **🎨 Canvas**. The workspace keeps NovelAI's layout:
 
-- **Left: the main sidebar**, with two tabs that the switch in the canvas top bar swaps at any time: **✎ Prompt** is the same sidebar as outside the canvas (model, prompt, characters, vibes, references, image settings), with a **canvas card** in place of resolution and base image: Img2Img / Inpaint strength, noise or colour correction and the generation area. **🛠 Tool options** holds the settings of the selected tool, with the **🎨 colour wheel** built in for the tools that use colours. **◧** hides the sidebar. There are no resolution controls: the canvas size is the image size (use **⤡ Extend** to change it).
+- **Left: the main sidebar**, with two tabs whose switch replaces the app name at the top of the sidebar: **✎ Prompt** is the same sidebar as outside the canvas (model, prompt, characters, vibes, references, image settings), with a **canvas card** in place of resolution and base image: Img2Img / Inpaint strength, noise or colour correction and the generation area. **🛠 Tool options** holds the settings of the selected tool, with the **🎨 colour wheel** built in for the tools that use colours. **◧** hides the sidebar. There are no resolution controls: the canvas size is the image size (use **⤡ Extend** to change it).
 - **Top: the tool ribbon.** **Layers** fill the right column. The colour wheel (hue ring + saturation/brightness triangle, hex input, foreground / background, recent colours and palettes: your own, skin tones, hair, eyes, pastel, vivid, greys) sits in the tool options of Brush, Text, Bubble, Shapes and FX. With the brush it sets the paint colour; text, bubbles, shapes and FX show their colours as swatches (text, outline, bubble fill, line, ink…): click one and the wheel edits it.
 - **Generate** sends the flattened visible layers: **Img2Img** without a mask, **Inpaint** with one. The result is added as a **new layer on top**, so you can hide it to compare, lower its opacity, or erase parts of it; the previous version also becomes the **Recomposite** snapshot.
 - **📍 Positions** dims the image and shows every enabled character as a numbered pin, the same view as in the main window.
@@ -176,7 +176,7 @@ Tools (ported from the Creative Studio userscripts):
 | ♻️ **Recomposite** | R | Snapshot (automatic after each generation, or manual / loaded), paint what to restore with size, softness and strength, Result / Tint / Peek views; Apply puts the restored parts on a new layer. |
 | #️⃣ 📏 📐 **Guides** | — | Rule of thirds, ruler (distance + angle, Shift snaps), perspective guides: one-point, two-point, dual mirrored, tri-axis, with draggable vanishing points. |
 
-Navigation: wheel zooms (or Ctrl+wheel if you turn that off), middle mouse or Space+drag pans, two fingers pan and pinch on touch screens, Shift+F fits. Middle-click never pastes. **Pen only** (Settings) makes the mouse and fingers pan while only the pen paints. Undo / redo: Ctrl+Z / Ctrl+Y (40 steps).
+Navigation: wheel zooms (or Ctrl+wheel if you turn that off), middle mouse or Space+drag pans, two fingers pan and pinch on touch screens, Shift+F fits. Middle-click never pastes. Mouse and stylus always use the tool and stay out of each other's way: a stroke ignores every other device until it ends, so you can switch between them at any time. Fingers follow the **touch switch** in the canvas top bar (also in Settings): **Auto** (fingers paint until you use a stylus, then they pan and pinch-zoom), **Fingers pan**, or **Fingers paint**. Undo / redo: Ctrl+Z / Ctrl+Y (40 steps).
 
 ### Saving, exporting and projects (.xcf)
 

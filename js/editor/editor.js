@@ -6,8 +6,8 @@
 // Tools ported from the NovelAI Creative Studio userscripts (Core, Brushworks, Layers, Text & Shapes,
 // Recomposite, Motion & Impact FX).
 
-import { h, clear, toast, popupMenu, pickFiles, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter, uid } from '../util.js';
-import { state, events, setGen, touchGen } from '../state.js';
+import { h, clear, toast, popupMenu, pickFiles, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter, uid, lsGet, lsSet } from '../util.js';
+import { state, events, setGen, touchGen, setSettings } from '../state.js';
 import { modelByKey } from '../api/models.js';
 import * as gen from '../generate.js';
 import { seg } from '../ui/widgets.js';
@@ -34,7 +34,7 @@ const MAX_UNDO = 40;
 
 export const E = new Emitter();
 let built = false;
-let root, viewEl, viewCv, vctx, toolPanel, tbHead, tbQuick, tbDetail, colorBox, layersEl, hudEl, statusEl, titleEl, ribbonEl, posBox, posBtn, promptPanel, tabSeg;
+let root, viewEl, viewCv, vctx, toolPanel, tbHead, tbQuick, tbDetail, colorBox, layersEl, hudEl, statusEl, titleEl, ribbonEl, posBox, posBtn, promptPanel;
 const edUi = Object.assign({ toolOpen: true, colorOpen: innerWidth > 900 }, (() => { try { return JSON.parse(localStorage.getItem('ndws.edui.v1')) || {}; } catch { return {}; } })());
 const saveEdUi = () => { try { localStorage.setItem('ndws.edui.v1', JSON.stringify(edUi)); } catch {} };
 let drawQueued = false;
@@ -403,16 +403,27 @@ E.zoomAt = (sx, sy, factor) => {
 // ------------------------------------------------------------------ input
 
 const pointers = new Map();
-let pan = null, pinch = null, spaceHeld = false, toolPointer = null, markerDrag = null;
+let pan = null, pinch = null, spaceHeld = false, toolPointer = null, toolPointerType = null, markerDrag = null;
 
+// Mouse, stylus and fingers work independently: the mouse and the pen always use the tool (whichever
+// moved last simply takes over), a stroke in progress ignores the other devices (palm on the screen,
+// mouse bumped while drawing), and fingers pan / pinch-zoom or paint depending on the touch mode.
+// Auto: fingers paint until a pen is used, then they pan.
+let penSeen = lsGet('ndws.penSeen', false);
+export const touchMode = () => state.settings.touchMode || (state.settings.penOnly ? 'pan' : 'auto');
+const fingersPan = () => { const m = touchMode(); return m === 'pan' || (m === 'auto' && penSeen); };
 function wantsPan(e) {
   if (e.button === 1 || spaceHeld) return true;
-  return state.settings.penOnly && e.pointerType !== 'pen' && !E.tool?.allowMouse;
+  return e.pointerType === 'touch' && fingersPan() && !E.tool?.allowMouse;
 }
 const pressure = (e) => (e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.5) : 1);
 
+const capture = (e) => { try { viewCv.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ } };
 function onPointerDown(e) {
   viewEl.focus({ preventScroll: true });
+  if (e.pointerType === 'pen' && !penSeen) { penSeen = true; lsSet('ndws.penSeen', true); syncTouchBtn(); }
+  // a stroke is running with another device: leave it alone (palm rejection; also mouse vs pen)
+  if (toolPointer != null && toolPointer !== e.pointerId && pointers.has(toolPointer) && !(e.pointerType === 'touch' && toolPointerType === 'touch')) return;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (e.pointerType === 'touch' && pointers.size === 2) {
     if (toolPointer != null) { E.tool?.onCancel?.(); toolPointer = null; }
@@ -420,17 +431,17 @@ function onPointerDown(e) {
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
     return;
   }
-  if (wantsPan(e)) { pan = { x: e.clientX, y: e.clientY, px: E.view.panX, py: E.view.panY }; viewCv.setPointerCapture(e.pointerId); e.preventDefault(); return; }
+  if (wantsPan(e)) { pan = { x: e.clientX, y: e.clientY, px: E.view.panX, py: E.view.panY }; capture(e); e.preventDefault(); return; }
   if (e.button === 2) return;
   if (E.charPos) {
     const hit = markerAt(E.toDoc(e));
-    if (hit) { e.preventDefault(); viewCv.setPointerCapture(e.pointerId); markerDrag = { c: hit, id: e.pointerId }; }
+    if (hit) { e.preventDefault(); capture(e); markerDrag = { c: hit, id: e.pointerId }; }
     return;
   }
   if (!E.tool) return;
   e.preventDefault();
-  viewCv.setPointerCapture(e.pointerId);
-  toolPointer = e.pointerId;
+  capture(e);
+  toolPointer = e.pointerId; toolPointerType = e.pointerType;
   E.tool.onDown?.(E.toDoc(e), e, pressure(e));
 }
 function onPointerMove(e) {
@@ -654,18 +665,16 @@ function build() {
   undoBtn = h('button.icon-btn', { title: 'Undo (Ctrl+Z)', on: { click: () => E.undo() } }, '↶');
   redoBtn = h('button.icon-btn', { title: 'Redo (Ctrl+Y)', on: { click: () => E.redo() } }, '↷');
   posBtn = h('button.btn.small', { title: 'Show and move the character positions on the image', on: { click: () => toggleCharPos() } }, '📍 Positions');
-  tabSeg = seg(tabOpts, sidebarCanvas.tab || 'prompt', (v) => showSideTab(v));
-  tabSeg.classList.add('ed-tabs');
-  tabSeg.title = 'Swap the sidebar between the prompt and the options of the selected tool';
+  touchBtn = h('button.btn.small', { on: { click: cycleTouchMode } });
+  syncTouchBtn();
   const top = h('div.ed-top',
     h('button.btn.small', { title: 'Leave the canvas', on: { click: () => closeEditor() } }, '← Back'),
     h('button.icon-btn', { title: 'Show / hide the sidebar', on: { click: () => toggleSidebar() } }, '◧'),
-    tabSeg,
     titleEl, undoBtn, redoBtn,
     h('button.icon-btn', { title: 'Fit to screen (Shift+F)', on: { click: () => E.fit() } }, '⤢'),
     h('button.icon-btn', { title: 'Zoom 100%', on: { click: () => { const r = viewEl.getBoundingClientRect(); E.zoomAt(r.width / 2, r.height / 2, 1 / E.view.zoom); } } }, '1:1'),
     h('span.grow'),
-    guides.buttons(), posBtn,
+    touchBtn, guides.buttons(), posBtn,
     h('button.btn.small', { title: 'Extend or crop the canvas to a NovelAI size', on: { click: () => extendFromEditor() } }, '⤡ Extend'),
     h('button.btn.small', { title: 'Use as Image2Image base in the sidebar and close', on: { click: () => useAsBase() } }, '🖼️ As base'),
     h('button.btn.small', { title: 'Open a project (.xcf) or an image (Ctrl+O)', on: { click: () => openFromDisk() } }, '📂'),
@@ -852,7 +861,6 @@ export function openEditor({ canvas, mask = null, sourceId = null, meta = null, 
   E.tool = null;
   setTool(mask ? 'mask' : 'brush');
   sidebarCanvas.enter({ card: promptPanel.el, toolPanel, costInfo: () => promptPanel.costInfo(), generate: () => runGenerate() });
-  tabSeg.set(sidebarCanvas.tab);
   promptPanel.open(); syncSidebar();
   E.refreshPanel();
   E.changed();
@@ -874,7 +882,6 @@ function showSideTab(t) {
   if (document.body.classList.contains('canvas-sb-hidden')) document.body.classList.remove('canvas-sb-hidden');
   if (innerWidth <= 900) document.body.classList.add('sb-open');
   sidebarCanvas.setTab(t);
-  tabSeg?.set(t);
   requestAnimationFrame(() => E.requestDraw());
 }
 function toggleSidebar() {
@@ -882,12 +889,27 @@ function toggleSidebar() {
   else document.body.classList.toggle('canvas-sb-hidden');
   requestAnimationFrame(() => E.requestDraw());
 }
-const tabOpts = [['prompt', '✎ Prompt', 'Prompt, characters, references and generation settings'], ['tool', '🛠 Tool options', 'Options of the selected tool']];
 function syncTabLabel() {
-  if (!tabSeg || !E.tool) return;
-  tabOpts[1][1] = `${E.tool.icon} ${E.tool.short || E.tool.label} options`;
-  tabSeg.set(sidebarCanvas.tab);
+  if (E.tool) sidebarCanvas.setToolLabel(`${E.tool.icon} ${E.tool.short || E.tool.label} options`);
 }
-events.on('sidebarTab', (t) => tabSeg?.set(t));
+
+// ------------------------------------------------------------------ touch mode (fingers pan or paint)
+let touchBtn = null;
+const TOUCH = { auto: ['👆 Auto', 'Fingers paint until you use a stylus, then they pan and pinch-zoom. Mouse and stylus always use the tool.'],
+  pan: ['✋ Fingers pan', 'Fingers pan and pinch-zoom; only the stylus and the mouse use the tool.'],
+  paint: ['☝ Fingers paint', 'Fingers use the tool too (pinch with two fingers to zoom).'] };
+function syncTouchBtn() {
+  if (!touchBtn) return;
+  const [label, tip] = TOUCH[touchMode()];
+  touchBtn.textContent = label;
+  touchBtn.title = `Touch: ${tip} Click to switch (Auto → Fingers pan → Fingers paint).`;
+}
+function cycleTouchMode() {
+  const order = ['auto', 'pan', 'paint'];
+  setSettings({ touchMode: order[(order.indexOf(touchMode()) + 1) % 3] });
+  syncTouchBtn();
+  toast(`Touch: ${TOUCH[touchMode()][1]}`, { ms: 3500 });
+}
+events.on('settings', (p) => { if ('touchMode' in p) syncTouchBtn(); });
 
 export { maskOp };

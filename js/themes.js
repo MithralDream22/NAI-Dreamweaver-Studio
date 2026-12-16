@@ -12,7 +12,9 @@ const W = 'rgb(255,255,255)', B = 'rgb(0,0,0)';
 
 export const THEMES = [
   // default: NovelAI-inspired deep navy with pale gold accents
-  { id: 'novelai', name: 'NovelAI Night', mode: 'dark', gradient: [0xFF0E0F21, 0xFF13152C, 0xFF1B1D3A], bar: 0xFF191B31, sheet: 0xFF13152C, field: 0x12FFFFFF, line: 0x24FFFFFF, text: 0xFFFFFFFF, muted: 0xFFB0B1C9, accent: 0xFFF5F3C2, soft: 0xFF2C2F52, onSoft: 0xFFF5F3C2, page: 0xFF0E0F21, stars: [0xFFF5F3C2, W], starDim: 0.5 },
+  { id: 'novelai', name: 'NovelAI Night', mode: 'dark', gradient: [0xFF13152C, 0xFF13152C, 0xFF171A36], bar: 0xFF191B31, sheet: 0xFF191B31, field: 0xFF22253F, line: 0xFF2E3152, text: 0xFFFFFFFF, muted: 0xFFA9ABC4, accent: 0xFFF5F3C2, soft: 0xFF33375E, onSoft: 0xFFFFFFFF, page: 0xFF13152C, stars: [0xFFF5F3C2, W], starDim: 0.35,
+    // NovelAI's own blue theme: cards in the panel colour with a visible edge, dark prompt boxes, orange text selection
+    card: 0xFF191B31, input: 0xFF0E0F21, select: 0xFFAC4F31, onSelect: 0xFFFFFFFF, solidSheet: true },
   // light
   { id: 'peach', name: 'Peach Dawn', mode: 'light', gradient: [0xFFFDE7DA, 0xFFF9DCE8, 0xFFE6E0F8], bar: 0xFFFFFAF7, sheet: 0xFFFFFBF9, field: 0x73F2D6DE, line: 0x2450323C, text: 0xFF2B2230, muted: 0xFF6B5A63, accent: 0xFFB8475E, soft: 0xFFF6D0D9, onSoft: 0xFF4F1626, page: 0xFFF3ECEE, stars: [W, 0xFFF3BE96] },
   { id: 'mint', name: 'Mint Breeze', mode: 'light', gradient: [0xFFDCF4EA, 0xFFE0EEF9, 0xFFECE6F8], bar: 0xFFF9FFFC, sheet: 0xFFFAFFFD, field: 0x66BEE4D6, line: 0x241E463C, text: 0xFF1F2E2B, muted: 0xFF51645F, accent: 0xFF2A7565, soft: 0xFFC9EBDF, onSoft: 0xFF0C362D, page: 0xFFE9F1EE, stars: [W, 0xFFAEE0CF] },
@@ -29,6 +31,8 @@ export const THEMES = [
   ...t,
   gradient: t.gradient.map(c),
   ...Object.fromEntries(['bar', 'sheet', 'field', 'line', 'text', 'muted', 'accent', 'soft', 'onSoft', 'page'].map((k) => [k, c(t[k])])),
+  // optional extras (other themes fall back to field / soft)
+  ...Object.fromEntries(['card', 'input', 'select', 'onSelect'].filter((k) => t[k] != null).map((k) => [k, c(t[k])])),
   stars: t.stars.map((s) => (typeof s === 'string' ? s : c(s))),
   starDim: t.starDim || 1,
   dark: t.mode !== 'light',
@@ -62,7 +66,12 @@ export function applyTheme() {
   const solid = (col) => col.replace(/rgba\((\d+),(\d+),(\d+),[^)]+\)/, 'rgb($1,$2,$3)');
   r.setProperty('--bar', t.bar);
   r.setProperty('--sheet', t.sheet);
-  r.setProperty('--sheet-a', t.mode === 'oled' ? 'rgba(0,0,0,0.92)' : solid(t.sheet).replace('rgb', 'rgba').replace(')', ',0.9)'));
+  r.setProperty('--sheet-a', t.mode === 'oled' ? 'rgba(0,0,0,0.92)' : t.solidSheet ? solid(t.sheet) : solid(t.sheet).replace('rgb', 'rgba').replace(')', ',0.9)'));
+  r.setProperty('--card', t.card || t.field);
+  r.setProperty('--section', t.card || 'color-mix(in srgb, var(--sheet) 55%, transparent)');
+  r.setProperty('--input', t.input || t.field);
+  r.setProperty('--select', t.select || t.soft);
+  r.setProperty('--on-select', t.onSelect || t.onSoft);
   r.setProperty('--field', t.field);
   r.setProperty('--line', t.line);
   r.setProperty('--text', t.text);

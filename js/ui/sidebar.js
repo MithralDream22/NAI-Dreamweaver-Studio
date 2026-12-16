@@ -22,8 +22,13 @@ export function buildSidebar(root) {
   const g = state.gen;
 
   // ---------------------------------------------------------- header
+  // canvas mode: the prompt ⇄ tool options switch takes the place of the app name
+  const tabOpts = [['prompt', '✎ Prompt', 'Prompt, characters, references and generation settings'], ['tool', '🛠 Tool options', 'Options of the selected canvas tool']];
+  const canvasTabs = seg(tabOpts, 'prompt', (v) => setTab(v), '.sb-canvas-tabs');
+  canvasTabs.title = 'Swap the sidebar between the prompt and the options of the selected tool';
   const head = h('div.sb-head',
     h('div.logo', h('img', { src: 'icons/icon.svg', alt: '' }), h('span', 'NAI Dreamweaver Studio')),
+    canvasTabs,
     h('button.icon-btn', { title: 'Chunks (saved prompt pieces)', on: { click: toggleChunks } }, '👥'),
     h('button.icon-btn', { title: 'Tag Library (Danbooru & e621 tag groups)', on: { click: () => openTagLibrary() } }, '🏷️'),
     h('button.icon-btn', { title: 'Settings', on: { click: openSettings } }, '⚙️'),
@@ -31,7 +36,7 @@ export function buildSidebar(root) {
 
   // ---------------------------------------------------------- model
   const modelSel = h('select.field');
-  const effort = seg([['high', 'High'], ['medium', 'Medium']], g.effort, (v) => setGen({ effort: v }));
+  const effort = seg([['medium', 'Medium'], ['high', 'High']], g.effort, (v) => setGen({ effort: v }));
   effort.title = 'V5 Full effort: Medium is a distilled 14-step model that costs about 42% less';
   const effortNote = h('span.small.warn-text.hidden', { title: 'Precise Reference is on: Medium effort cannot be combined with it, so generations run at High effort' }, '→ High');
   const effortRow = h('div.row', h('span.label', 'Effort'), effort, effortNote);
@@ -299,8 +304,7 @@ export function buildSidebar(root) {
     promptCard, resCard, baseCard, canvasSlot, secChars, secVibes, secRefs, secSettings);
   const toolBody = h('div.sb-body.sb-tool.hidden');
   // phones: the canvas top bar is covered by the sidebar, so the prompt ⇄ tool switch is repeated here
-  const mobileTabs = seg([['prompt', '✎ Prompt'], ['tool', '🛠 Tool options']], 'prompt', (v) => setTab(v), '.block.sb-canvas-tabs');
-  root.append(head, mobileTabs, body, toolBody, foot);
+  root.append(head, body, toolBody, foot);
 
   // ---------------------------------------------------------- canvas mode
   // The canvas editor shows this sidebar instead of a panel of its own: the prompt tab is the usual
@@ -311,7 +315,7 @@ export function buildSidebar(root) {
     sidebarCanvas.tab = t;
     body.classList.toggle('hidden', !!canvas && t === 'tool');
     toolBody.classList.toggle('hidden', !canvas || t !== 'tool');
-    mobileTabs.set(t);
+    canvasTabs.set(t);
     events.emit('sidebarTab', t);
   }
   Object.assign(sidebarCanvas, {
@@ -333,6 +337,8 @@ export function buildSidebar(root) {
       updateCost();
     },
     setTab,
+    /** Name the tool tab after the selected tool ("🖌️ Brush options"). */
+    setToolLabel(label) { tabOpts[1][1] = label; canvasTabs.set(sidebarCanvas.tab); },
     refresh: () => updateCost(),
   });
 

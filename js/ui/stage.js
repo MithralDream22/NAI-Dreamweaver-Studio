@@ -20,6 +20,29 @@ let favOnly = false;
 
 const kindLabel = (k) => ({ generate: 'Text2Image', img2img: 'Img2Img', infill: 'Inpaint', enhance: 'Enhance', import: 'Imported', edit: 'Canvas edit' }[k] || (k?.startsWith('director:') ? 'Director: ' + k.slice(9) : k || ''));
 
+// Small badges on history thumbnails telling how the image was made (plain text-to-image has none).
+const ICON_PATHS = {
+  // two arrows around a picture frame
+  img2img: '<path d="M4 12a8 8 0 0 1 13.7-5.6M20 12a8 8 0 0 1-13.7 5.6"/><path d="M18 3v3.5h-3.5M6 21v-3.5h3.5"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+  // brush over a dashed (masked) square
+  infill: '<path d="M3.5 9V5.5a2 2 0 0 1 2-2H9M15 3.5h3.5a2 2 0 0 1 2 2V9M3.5 15v3.5a2 2 0 0 0 2 2H9" stroke-dasharray="2.2 2.2"/><path d="M20.5 13.5 14 20l-2.5.5.5-2.5 6.5-6.5a1.4 1.4 0 0 1 2 2z"/>',
+  // sparkles
+  enhance: '<path d="M10 3.5l1.6 4.4 4.4 1.6-4.4 1.6L10 15.5l-1.6-4.4L4 9.5l4.4-1.6z"/><path d="M17.5 13.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/>',
+  // arrow into a tray
+  import: '<path d="M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5"/><path d="M4 14.5v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  // magic wand
+  director: '<path d="M4 20 15 9M13 7l4 4"/><path d="M18 3v3M16.5 4.5h3M7 4v2M6 5h2M19 15v2M18 16h2"/>',
+  // pencil
+  edit: '<path d="M15.5 4.5l4 4L9 19l-5 1 1-5z"/><path d="M13.5 6.5l4 4"/>',
+};
+function kindIcon(kind) {
+  const k = kind?.startsWith('director:') ? 'director' : kind;
+  if (!ICON_PATHS[k]) return null;
+  const el = h('span.hist-kind', { title: kindLabel(kind) });
+  el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[k]}</svg>`;
+  return el;
+}
+
 export function buildStage(stageEl, historyEl) {
   // ---------------------------------------------------------- top bar
   const posTopBtn = h('button.btn.small', { title: 'Character positions: show every character on the image and drag them into place', on: { click: () => events.emit('positions', !positions?.open) } }, '📍 Positions');
@@ -27,7 +50,7 @@ export function buildStage(stageEl, historyEl) {
   const top = h('div.top-bar',
     h('button.btn.small.mobile-only', { on: { click: () => document.body.classList.add('sb-open') } }, '☰ Prompt'),
     h('button.btn.small.mobile-only', { on: { click: () => document.body.classList.toggle('hist-open') } }, '🕘 History'),
-    h('span.grow'), posTopBtn, anlas);
+    anlas, h('span.grow'), posTopBtn);
   events.on('subscription', (s) => {
     if (!s) { anlas.textContent = state.settings.apiKey ? 'Anlas: ?' : 'No API key'; return; }
     if (s.error) { anlas.textContent = 'API key rejected'; return; }
@@ -126,7 +149,7 @@ export function buildStage(stageEl, historyEl) {
     if (!rec) return;
     img.src = URL.createObjectURL(rec.blob);
     const m = rec.meta || {};
-    info.textContent = [kindLabel(m.kind), `${rec.w}×${rec.h}`, m.modelKey ? modelByKey(m.modelKey).short + (m.effort === 'medium' ? ' Medium' : '') : '', m.seed != null ? 'seed ' + m.seed : ''].filter(Boolean).join(' · ');
+    info.textContent = [kindLabel(m.kind), `${rec.w}×${rec.h}`, m.modelKey ? modelByKey(m.modelKey).short + (m.effort === 'medium' ? ' Medium' : '') : ''].filter(Boolean).join(' · ');
     favBtn.textContent = rec.fav ? '★' : '☆';
     if (m.seed != null) window.__lastSeed = m.seed;
     historyList.querySelectorAll('.hist-item').forEach((n) => n.classList.toggle('sel', n.dataset.id === rec.id));
@@ -160,7 +183,7 @@ export function buildStage(stageEl, historyEl) {
       body.append(
         h('p.small.muted', 'Defaults: V5 Full, High effort, strength 0.2, noise 0, Max upscale. These apply to every Enhance, whatever model made the image.'),
         h('div.row', h('span.label', 'Model'), select(visibleModels(state.settings.showCurated).map((x) => [x.key, x.label]), e.modelKey, (v) => { e.modelKey = v; if (!modelByKey(v).caps.maxEnhance && e.scale === 'max') e.scale = '1.5'; save(); draw(); })),
-        m.effort ? h('div.row', h('span.label', 'Effort'), seg([['high', 'High'], ['medium', 'Medium']], e.effort, (v) => { e.effort = v; save(); })) : null,
+        m.effort ? h('div.row', h('span.label', 'Effort'), seg([['medium', 'Medium'], ['high', 'High']], e.effort, (v) => { e.effort = v; save(); })) : null,
         slider('Strength', 0.01, 0.99, 0.01, e.strength, (v) => { e.strength = v; save(); }),
         slider('Noise', 0, 0.99, 0.01, e.noise, (v) => { e.noise = v; save(); }),
         h('div.row', h('span.label', 'Upscale'), seg([...(m.caps.maxEnhance ? [['max', 'Max ✨']] : []), ['2', '2×'], ['1.5', '1.5×'], ['1', '1×']], String(e.scale), (v) => { e.scale = v; save(); })),
@@ -299,7 +322,7 @@ export function buildStage(stageEl, historyEl) {
   function thumb(rec) {
     if (!urls.has(rec.id)) urls.set(rec.id, URL.createObjectURL(rec.thumb || rec.blob));
     const el = h('div.hist-item' + (current?.id === rec.id ? '.sel' : ''), { dataset: { id: rec.id }, draggable: true, title: kindLabel(rec.meta?.kind) },
-      h('img', { src: urls.get(rec.id), alt: '', loading: 'lazy', style: { aspectRatio: `${rec.w}/${rec.h}` } }), rec.fav ? h('span.fav', '★') : null);
+      h('img', { src: urls.get(rec.id), alt: '', loading: 'lazy', style: { aspectRatio: `${rec.w}/${rec.h}` } }), kindIcon(rec.meta?.kind), rec.fav ? h('span.fav', '★') : null);
     el.addEventListener('click', () => { show(rec); document.body.classList.remove('hist-open'); });
     el.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-ndws-history', rec.id));
     el.addEventListener('contextmenu', (e) => {

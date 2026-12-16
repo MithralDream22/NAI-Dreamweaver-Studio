@@ -18,7 +18,7 @@ const settings = {
   autocomplete: true, tagSources: { danbooru: true, e621: true }, weightStep: 0.05, underscoreToSpace: true,
   tagAssist: true, tagAutoPlace: true,
   // canvas
-  penOnly: false, wheelZoom: true,
+  touchMode: null, wheelZoom: true,   // touchMode: 'auto' | 'pan' | 'paint' (null: from the old penOnly switch)
   // generation
   autoDownload: false, askWhereToSave: false, v5InpaintIgnoreRefs: true, keepMaskAfterInpaint: false, historyLimit: 1500,
   layoutHistoryRight: true,
