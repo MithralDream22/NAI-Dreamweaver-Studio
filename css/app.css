@@ -562,3 +562,15 @@ body.canvas-mode #sidebar .sb-canvas-tabs button:first-child:not(.on) { color: v
 .size-presets .btn.small { padding: 2px 8px; min-width: 38px; }
 .size-presets .btn.on { border-color: var(--accent); color: var(--accent); }
 .mask-area { gap: 6px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+/* size slider that stops at the presets */
+.slider.notched { align-items: start; }
+.slider.notched .lbl, .slider.notched .num { margin-top: 2px; }
+.notch-track { position: relative; display: flex; flex-direction: column; min-width: 0; padding-bottom: 16px; }
+.notch-track input[type=range] { width: 100%; margin: 4px 0 0; }
+.notch-marks { position: absolute; left: 8px; right: 8px; bottom: 0; height: 15px; }
+.notch { position: absolute; transform: translateX(-50%); border: 0; background: none; padding: 0 2px; font: 10.5px var(--mono, monospace); color: var(--muted); cursor: pointer; line-height: 15px; }
+.notch:hover { color: var(--text); }
+.notch.on { color: var(--accent); font-weight: 700; }
+.ed-node .slider.notched { width: 380px; grid-template-columns: auto 1fr 56px; }
+button.node-ic { border: 0; background: var(--field); border-radius: 7px; width: 30px; height: 30px; cursor: pointer; font-size: 16px; padding: 0; }
+button.node-ic:hover { background: var(--soft); }

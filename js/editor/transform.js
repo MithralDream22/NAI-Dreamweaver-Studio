@@ -135,8 +135,10 @@ export function createTransformer(E, getObj, onChange = () => {}) {
       if (!drag) return false;
       const o = getObj(), o0 = drag.o0;
       if (!o) { drag = null; return false; }
-      const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+      let dx = p.x - drag.start.x, dy = p.y - drag.start.y;
       if (drag.id === 'move') {
+        // light snapping of the object's edges to the image edges
+        if (E.snapDelta) [dx, dy] = E.snapDelta(drag.b0 ||= E.objBounds(o0), dx, dy);
         o.cx = o0.cx + dx; o.cy = o0.cy + dy;
         if (o.corners) o.corners = o0.corners.map((c) => ({ x: c.x + dx, y: c.y + dy }));
       } else if (drag.id.startsWith('c')) {

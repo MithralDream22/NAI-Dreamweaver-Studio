@@ -7,7 +7,7 @@
 import { h, toast, makeCanvas, canvasToBlob, blobToCanvas, downloadBlob, modal, uid } from '../util.js';
 import { slider, seg } from '../ui/widgets.js';
 import { writeXcf, readXcf } from '../xcf.js';
-import { drawObj, flatten } from './editor.js';
+import { drawObj, flatten, layerFull, splitFull } from './editor.js';
 import { renderText } from './textTools.js';
 import { renderShape } from './textshapes.js';
 
@@ -30,11 +30,15 @@ export async function projectBytes(E) {
   const doc = E.doc, W = doc.w, H = doc.h;
   const layers = [];
   for (const L of [...doc.layers].reverse()) {                 // XCF lists the top layer first
-    const full = makeCanvas(W, H), fx = full.getContext('2d', { willReadFrequently: true });
-    drawObj(fx, { ...L, visible: true, opacity: 1, blend: 'source-over' });
-    const id = fx.getImageData(0, 0, W, H);
-    const box = alphaBox(id.data, W, H) || { x: 0, y: 0, w: 1, h: 1 };
-    const crop = fx.getImageData(box.x, box.y, box.w, box.h);
+    // pixel layers include what is kept past the image edge (XCF layers may hang over the canvas)
+    const fl = L.kind === 'raster' && L.outside ? layerFull(L) : null;
+    const FW = fl ? fl.canvas.width : W, FH = fl ? fl.canvas.height : H, ox = fl ? fl.x : 0, oy = fl ? fl.y : 0;
+    const full = makeCanvas(FW, FH), fx = full.getContext('2d', { willReadFrequently: true });
+    if (fl) fx.drawImage(fl.canvas, 0, 0); else drawObj(fx, { ...L, visible: true, opacity: 1, blend: 'source-over' });
+    const id = fx.getImageData(0, 0, FW, FH);
+    const box0 = alphaBox(id.data, FW, FH) || { x: 0, y: 0, w: 1, h: 1 };
+    const crop = fx.getImageData(box0.x, box0.y, box0.w, box0.h);
+    const box = { x: box0.x + ox, y: box0.y + oy, w: box0.w, h: box0.h };
     const info = { id: L.id, kind: L.kind, name: L.name, group: L.group || null };
     if (L.kind === 'object') {
       Object.assign(info, { sub: L.sub, params: L.params || null, cx: L.cx, cy: L.cy, sx: L.sx, sy: L.sy, rot: L.rot, corners: L.corners || null });
@@ -80,7 +84,11 @@ export async function openProjectBytes(bytes, { newRasterLayer, makeObj }) {
     if (!L) {
       L = newRasterLayer(W, H, XL.name);
       if (info?.id && !layers.some((l) => l.id === info.id)) L.id = info.id;
-      L.canvas.getContext('2d').drawImage(pix, XL.x, XL.y);
+      if (XL.x < 0 || XL.y < 0 || XL.x + XL.width > W || XL.y + XL.height > H) {
+        // the layer hangs over the image edge: keep that part outside instead of cutting it off
+        const sp = splitFull({ canvas: pix }, XL.x, XL.y, { w: W, h: H });
+        L.canvas = sp.canvas; L.outside = sp.outside;
+      } else L.canvas.getContext('2d').drawImage(pix, XL.x, XL.y);
     }
     Object.assign(L, { name: XL.name || L.name, opacity: XL.opacity, visible: XL.visible, blend: XL.blend || 'source-over' });
     if (L.kind === 'raster') L.lockAlpha = XL.lockAlpha;

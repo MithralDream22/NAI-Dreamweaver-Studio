@@ -8,6 +8,7 @@ import * as gen from '../generate.js';
 import { clampRect, captureRect, drawOutline, outlineCursor } from './editor.js';
 import { hasSelection, selectionCanvas } from './select.js';
 import { areaTool, areaControls, areaOf } from './area.js';
+import { notchedSize } from './sizeSlider.js';
 
 let E = null;
 
@@ -217,25 +218,10 @@ function grow(b, p, r) {
 }
 function setMode(m) { ts.mode = m; saveTs(); E.refreshPanel(); E.syncCursor?.(); E.requestDraw(); }
 export const MASK_SIZES = [25, 50, 100, 150, 200, 250];
-let listSeq = 0;
 function setSize(v) { ts.size = clamp(Math.round(v), 1, 400); saveTs(); E.refreshOptions(); E.refreshNode?.(); E.requestDraw(); }
-/** Size slider with notches at the presets (it snaps to them when close). */
-function sizeSlider() {
-  const list = 'mask-size-presets-' + (++listSeq);
-  const rng = h('input', { type: 'range', min: 5, max: 300, step: 1, value: ts.size, list });
-  const dl = h('datalist', { id: list }, MASK_SIZES.map((v) => h('option', { value: v })));
-  const num = h('input.field.num', { type: 'number', min: 1, max: 400, value: ts.size });
-  rng.addEventListener('input', () => {
-    let v = +rng.value;
-    const near = MASK_SIZES.find((p) => Math.abs(p - v) <= 5);
-    if (near) { v = near; rng.value = v; }
-    num.value = v; ts.size = v; saveTs(); E.requestDraw();
-  });
-  rng.addEventListener('change', () => { saveTs(); E.refreshOptions(); });
-  num.addEventListener('change', () => setSize(+num.value || 1));
-  return h('div.slider.compact.notched', { title: 'Mask brush size ([ and ]); notches at the presets' }, h('span.lbl', 'Size'), rng, num, dl);
-}
-const presetChips = () => h('div.row.wrap.size-presets', MASK_SIZES.map((v) => h('button.btn.small' + (ts.size === v ? '.on' : ''), { title: `Brush size ${v}`, on: { click: () => setSize(v) } }, String(v))));
+/** Size slider that stops only at the presets. */
+const sizeSlider = () => notchedSize({ presets: MASK_SIZES, get: () => ts.size, max: 400, title: 'Mask brush size ([ and ], 1–6)',
+  set: (v, final) => { ts.size = v; saveTs(); E.requestDraw(); if (final) { E.refreshOptions(); } } });
 /** Editing the generation area (🎯 Focus / 🧵 Re-Stitch box) is part of the mask tool. */
 export const areaEditing = () => E?.tool?.id === 'mask' && ts.mode === 'area';
 export function editArea() { if (E.tool?.id !== 'mask') E.setTool('mask'); setMode('area'); }
@@ -368,7 +354,7 @@ export const maskTool = {
       seg([['pen', '✏️ Pen'], ['eraser', '🧽 Eraser'], ['area', '🎯 Area']], ts.mode, setMode),
       h('kbd', { title: 'X: pen ⇄ eraser · A: edit the generation area' }, 'X'),
       maskDisplayButton('🎨 Display ▾'));
-    if (ts.mode !== 'area') el.append(sizeSlider(), presetChips());
+    if (ts.mode !== 'area') el.append(sizeSlider());
     el.append(
       h('button.btn.small', { title: 'Invert mask (Shift+I)', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
       h('button.btn.small', { title: 'Mask everything', on: { click: () => maskOp('all') } }, '■ All'),
@@ -377,12 +363,12 @@ export const maskTool = {
   /** Small floating settings at the top left of the canvas. */
   node(el) {
     if (ts.mode === 'area') { el.append(h('span.small', '🎯 Drag the generation area'), h('button.btn.small', { on: { click: () => setMode('pen') } }, '✏️ Back to mask')); return; }
-    el.append(h('span.node-ic', ts.mode === 'eraser' ? '🧽' : '✏️'), sizeSlider());
+    el.append(h('button.node-ic', { title: ts.mode === 'eraser' ? 'Eraser — click for the pen (X)' : 'Pen — click for the eraser (X)', on: { click: () => setMode(ts.mode === 'eraser' ? 'pen' : 'eraser') } }, ts.mode === 'eraser' ? '🧽' : '✏️'), sizeSlider());
   },
   panel(el) {
     const has = gen.maskHasContent(E.doc.mask);
-    // generation area (was the separate Area tool): mode, summary, and the box settings while editing it
-    el.append(h('div.col.mask-area', h('b.small', '🎯 Generation area'), ...areaControls({ compact: true })));
+    // a linked copy of the sidebar's inpaint card (strength, colour correct, generation area, keep mask)
+    el.append(E.canvasCardCopy());
     if (ts.mode === 'area' || areaOf(E.doc).mode !== 'whole') {
       const box = h('div.col');
       areaTool.panel(box);

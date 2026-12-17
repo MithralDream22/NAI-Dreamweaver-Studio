@@ -5,7 +5,7 @@
 
 import { h, clear, clamp, makeCanvas, cloneCanvas, promptDialog, popupMenu, toast } from '../util.js';
 import { slider, switchEl, select } from '../ui/widgets.js';
-import { drawObj, objBounds, makeObj, newRasterLayer, drawStack } from './editor.js';
+import { drawObj, objBounds, makeObj, newRasterLayer, drawStack, layerFull, splitFull, alphaBox as aBox, snapPrefs, saveSnap } from './editor.js';
 import { createTransformer, transformButtons, resetPerspective, objCorners, transformPrefs } from './transform.js';
 import { saveStampFromCanvas } from './stamps.js';
 import { maskOp } from './mask.js';
@@ -90,15 +90,16 @@ export const layerCmd = {
   },
   rasterize() { const L = E.active(); if (L?.kind === 'object') E.rasterize(L); },
   /** Pixel layer → transformable object (cropped to its content). */
-  transform() {
-    const L = E.active();
+  transform(L = E.active(), label = 'Free transform') {
     if (!L || L.kind !== 'raster') return;
-    const b = alphaBounds(L.canvas);
-    if (!b) { toast('This layer is empty.'); return; }
-    E.layersChange('Free transform', () => {
+    const full = layerFull(L);   // includes the pixels kept outside the image
+    const b0 = alphaBounds(full.canvas);
+    if (!b0) { toast('This layer is empty.'); return; }
+    const b = { x: b0.x + full.x, y: b0.y + full.y, w: b0.w, h: b0.h };
+    E.layersChange(label, () => {
       const c = makeCanvas(b.w, b.h);
-      c.getContext('2d').drawImage(L.canvas, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
-      const o = makeObj(c, b.x + b.w / 2, b.y + b.h / 2, { id: L.id, name: L.name, opacity: L.opacity, blend: L.blend, visible: L.visible, sub: 'image' });
+      c.getContext('2d').drawImage(full.canvas, b0.x, b0.y, b.w, b.h, 0, 0, b.w, b.h);
+      const o = makeObj(c, b.x + b.w / 2, b.y + b.h / 2, { id: L.id, name: L.name, opacity: L.opacity, blend: L.blend, visible: L.visible, sub: 'image', group: L.group });
       E.doc.layers[E.doc.layers.indexOf(L)] = o;
     });
   },
@@ -220,6 +221,14 @@ export const layerCmd = {
   },
 };
 
+/** Move a pixel layer; pixels that end up past the image edge are kept (layer.outside), not lost. */
+function shiftRaster(L, dx, dy, label) {
+  const full = layerFull(L);
+  const sp = splitFull(full, full.x + dx, full.y + dy);
+  E.layersChange(label, () => { L.canvas = sp.canvas; L.outside = sp.outside; });
+  E.emit('pixels', L.id);
+}
+
 function alphaBounds(canvas) {
   const W = canvas.width, H = canvas.height;
   const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
@@ -241,7 +250,7 @@ function hitLayer(p) {
     hitCtx.setTransform(1, 0, 0, 1, 0, 0);
     hitCtx.clearRect(0, 0, 1, 1);
     hitCtx.translate(-Math.floor(p.x), -Math.floor(p.y));
-    drawObj(hitCtx, { ...L, opacity: 1, blend: 'source-over' });
+    drawObj(hitCtx, { ...L, opacity: 1, blend: 'source-over', withOutside: true });   // pixels past the edge can be picked too
     if (hitCtx.getImageData(0, 0, 1, 1).data[3] > 12) return L;
   }
   return null;
@@ -270,10 +279,15 @@ export const moveTool = {
     }
     if (!L || !L.visible) return;
     if (L.kind === 'object') { E.coalesceStart('Move'); transformer.down(p); return; }
-    drag = { kind: 'raster', start: p, L };
+    // bounds of everything on the layer (also kept outside the image), for edge snapping
+    const full = layerFull(L), b = aBox(full.canvas);
+    drag = { kind: 'raster', start: p, L, b: b && { x: b.x + full.x, y: b.y + full.y, w: b.w, h: b.h } };
   },
   onMove(p) {
-    if (drag) { drag.L.dx = Math.round(p.x - drag.start.x); drag.L.dy = Math.round(p.y - drag.start.y); E.changed(); return; }
+    if (drag) {
+      const [dx, dy] = E.snapDelta(drag.b, Math.round(p.x - drag.start.x), Math.round(p.y - drag.start.y));
+      drag.L.dx = dx; drag.L.dy = dy; E.changed(); return;
+    }
     transformer.move(p, E.keys);
   },
   onHover(p) {
@@ -287,11 +301,7 @@ export const moveTool = {
       const dx = L.dx || 0, dy = L.dy || 0;
       L.dx = L.dy = 0;
       if (!dx && !dy) return;
-      const commit = E.beginEdit(L.id);
-      const t = cloneCanvas(L.canvas), x = L.canvas.getContext('2d');
-      x.clearRect(0, 0, E.doc.w, E.doc.h);
-      x.drawImage(t, dx, dy);
-      commit('Move layer');
+      shiftRaster(L, dx, dy, 'Move layer');
       return;
     }
     if (transformer.up()) { E.flushCoalesce(); E.refreshPanel(); }
@@ -312,12 +322,7 @@ export const moveTool = {
         L.cx += dx; L.cy += dy;
         if (L.corners) L.corners = L.corners.map((c) => ({ x: c.x + dx, y: c.y + dy }));
         E.coalesce();
-      } else {
-        const commit = E.beginEdit(L.id);
-        const t = cloneCanvas(L.canvas), x = L.canvas.getContext('2d');
-        x.clearRect(0, 0, E.doc.w, E.doc.h); x.drawImage(t, dx, dy);
-        commit('Nudge layer');
-      }
+      } else shiftRaster(L, dx, dy, 'Nudge layer');
       return true;
     }
     return false;
@@ -327,13 +332,16 @@ export const moveTool = {
     if (o && o.visible) transformer.draw(ctx);
     else if (E.active()?.kind === 'raster' && drag) {
       ctx.save(); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 1 / E.view.zoom; ctx.setLineDash([5 / E.view.zoom, 4 / E.view.zoom]);
-      ctx.strokeRect(drag.L.dx, drag.L.dy, E.doc.w, E.doc.h); ctx.restore();
+      const b = drag.b || { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
+      ctx.strokeRect(b.x + drag.L.dx, b.y + drag.L.dy, b.w, b.h); ctx.restore();
     }
   },
   statusText() { const o = E.activeObject(); return o ? (o.corners ? 'perspective' : `${Math.round(Math.abs(o.sx) * 100)}% · ${Math.round((o.rot * 180) / Math.PI)}°`) : ''; },
   options(el) {
     const L = E.active();
-    el.append(switchEl('Auto-select', mv.autoSelect, (v) => { mv.autoSelect = v; }, 'Clicking picks the layer under the cursor (hold Ctrl for the opposite)'), h('span.opt-sep'));
+    el.append(switchEl('Auto-select', mv.autoSelect, (v) => { mv.autoSelect = v; }, 'Clicking picks the layer under the cursor (hold Ctrl for the opposite)'),
+      switchEl('Snap to edges', snapPrefs.edges, (v) => { snapPrefs.edges = v; saveSnap(); }, 'Layer edges stick lightly to the image edges while moving (hold Alt to move freely)'),
+      h('span.opt-sep'));
     if (!L) return;
     if (L.kind === 'object') {
       el.append(...transformButtons(E, L, () => { E.coalesce(); E.flushCoalesce(); E.refreshPanel(); }, () => E.coalesceStart('Transform')),
@@ -430,7 +438,7 @@ export function buildLayersPanel(el) {
     h('button.icon-btn.sm', { title: 'Merge down (Ctrl+E)', on: { click: () => layerCmd.mergeDown() } }, '⤓'),
     h('button.icon-btn.sm', { title: 'Delete layer', on: { click: () => layerCmd.delete() } }, '🗑'),
     h('button.icon-btn.sm', { title: 'More', on: { click: (e) => popupMenu(e.currentTarget, [
-      { label: '⤧ Free transform (Ctrl+T)', fn: () => { E.setTool('move'); layerCmd.transform(); }, disabled: E.active()?.kind !== 'raster' },
+      { label: '⤧ Convert to object layer / free transform (Ctrl+T)', fn: () => { E.setTool('move'); layerCmd.transform(); }, disabled: E.active()?.kind !== 'raster' },
       { label: '▦ Rasterise layer', fn: () => layerCmd.rasterize(), disabled: E.active()?.kind !== 'object' },
       { label: '🧹 Clear layer', fn: () => layerCmd.clear() },
       { sep: true },
@@ -557,6 +565,7 @@ function groupRow(g) {
       { label: '🗑 Delete group and its layers', fn: () => layerCmd.groupDelete(g.id) },
     ]); } } }, '⋯'));
   row.addEventListener('click', () => { flushPanel(); E.doc.activeGroup = g.id; renderLayers(); E.refreshPanel(); });
+  row.addEventListener('contextmenu', (e) => { e.preventDefault(); row.querySelector('.icon-btn.sm')?.click(); });
   name.addEventListener('dblclick', async (e) => { e.stopPropagation(); const n = await promptDialog('Rename group', g.name); if (n) E.layersChange('Rename group', () => { g.name = n.slice(0, 40); }); });
   row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-group', g.id); row.classList.add('dragging'); });
   row.addEventListener('dragend', () => row.classList.remove('dragging'));
@@ -565,6 +574,29 @@ function groupRow(g) {
   return row;
 }
 const flushPanel = () => E.flushCoalesce?.();
+
+/** Right-click menu of a layer row. */
+function layerMenu(L) {
+  const obj = L.kind === 'object';
+  const i = E.doc.layers.indexOf(L), below = E.doc.layers[i - 1];
+  return [
+    obj ? { label: '▦ Convert to pixel layer (rasterise)', fn: () => layerCmd.rasterize() }
+      : { label: '⤧ Convert to object layer (move, scale, rotate…)', fn: () => { layerCmd.transform(L, 'Convert to object layer'); E.setTool('move'); } },
+    { label: '✎ Rename', fn: async () => { const n = await promptDialog('Rename layer', L.name); if (n) E.layersChange('Rename layer', () => { L.name = n.slice(0, 40); }); } },
+    { label: '⧉ Duplicate', fn: () => layerCmd.duplicate() },
+    { label: L.visible ? '◌ Hide' : '👁 Show', fn: () => E.layersChange(L.visible ? 'Hide layer' : 'Show layer', () => { L.visible = !L.visible; }) },
+    !obj ? { label: L.lockAlpha ? '🔓 Unlock transparency' : '🔒 Lock transparency', fn: () => E.layersChange('Alpha lock', () => { L.lockAlpha = !L.lockAlpha; }) } : null,
+    { sep: true },
+    { label: '⤓ Merge down', fn: () => layerCmd.mergeDown(), disabled: !below || below.group !== L.group },
+    { label: '📁 New group from this layer', fn: () => layerCmd.groupNew() },
+    { label: '📤 Take out of its group', fn: () => E.layersChange('Remove from group', () => { delete L.group; }), disabled: !L.group },
+    { sep: true },
+    { label: '🎭 Layer → inpaint mask', fn: () => maskOp('fromLayer') },
+    { label: '💾 Save layer as stamp', fn: () => layerCmd.toStamp() },
+    !obj ? { label: '🧹 Clear layer', fn: () => layerCmd.clear() } : null,
+    { label: '🗑 Delete layer', fn: () => layerCmd.delete(), danger: true },
+  ].filter(Boolean);
+}
 
 function layerRow(L, g) {
   const mini = g?.kind === 'inpaint';   // inpaint results are temporary: half-height rows
@@ -584,6 +616,7 @@ function layerRow(L, g) {
     L.lockAlpha ? h('span.ly-badge', { title: 'Alpha locked' }, '🔒') : null,
     L.kind === 'object' ? h('span.ly-badge', { title: 'Transformable object' }, SUB_ICON[subOf(L)] || '🖼') : null);
   row.addEventListener('click', () => E.setActive(L.id));
+  row.addEventListener('contextmenu', (e) => { e.preventDefault(); E.setActive(L.id); popupMenu({ x: e.clientX, y: e.clientY }, layerMenu(L)); });
   name.addEventListener('dblclick', async (e) => { e.stopPropagation(); const n = await promptDialog('Rename layer', L.name); if (n) E.layersChange('Rename layer', () => { L.name = n.slice(0, 40); }); });
   row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-layer', L.id); row.classList.add('dragging'); });
   row.addEventListener('dragend', () => row.classList.remove('dragging'));

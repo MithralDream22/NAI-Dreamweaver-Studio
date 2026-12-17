@@ -210,7 +210,14 @@ export function rasterizeLayer(L) {
   return E.layersChange('Rasterise layer', () => {
     const r = newRasterLayer(E.doc.w, E.doc.h, L.name);
     Object.assign(r, { id: L.id, visible: L.visible, opacity: L.opacity, blend: L.blend, group: L.group });
-    drawObj(r.canvas.getContext('2d'), { ...L, opacity: 1, blend: 'source-over', visible: true });
+    // render the whole object, also the parts past the image edge (kept outside, not cut off)
+    const b = objBounds(L);
+    const x0 = Math.floor(Math.min(0, b.x)), y0 = Math.floor(Math.min(0, b.y));
+    const full = makeCanvas(Math.ceil(Math.max(E.doc.w, b.x + b.w)) - x0, Math.ceil(Math.max(E.doc.h, b.y + b.h)) - y0);
+    const fx = full.getContext('2d'); fx.translate(-x0, -y0);
+    drawObj(fx, { ...L, opacity: 1, blend: 'source-over', visible: true });
+    const sp = splitFull({ canvas: full }, x0, y0);
+    r.canvas = sp.canvas; r.outside = sp.outside;
     E.doc.layers[E.doc.layers.indexOf(L)] = r;
     return r;
   });
@@ -238,7 +245,13 @@ export function drawObj(ctx, o) {
   ctx.save();
   ctx.globalAlpha *= o.opacity ?? 1;
   if (o.blend && o.blend !== 'source-over') ctx.globalCompositeOperation = o.blend;
-  if (o.kind === 'raster') { ctx.drawImage(o.canvas, o.dx || 0, o.dy || 0); ctx.restore(); return; }
+  if (o.kind === 'raster') {
+    const dx = o.dx || 0, dy = o.dy || 0;
+    ctx.drawImage(o.canvas, dx, dy);
+    // while the layer is being moved, the pixels kept outside the canvas come along
+    if ((dx || dy || o.withOutside) && o.outside) ctx.drawImage(o.outside.canvas, o.outside.x + dx, o.outside.y + dy);
+    ctx.restore(); return;
+  }
   if (o.corners) { drawPerspectiveWarp(ctx, o.canvas, o.corners); ctx.restore(); return; }
   ctx.translate(o.cx, o.cy);
   ctx.rotate(o.rot);
@@ -246,6 +259,70 @@ export function drawObj(ctx, o) {
   ctx.drawImage(o.canvas, -o.canvas.width / 2, -o.canvas.height / 2);
   ctx.restore();
 }
+// ------------------------------------------------------------------ pixels outside the canvas
+// A pixel layer's canvas covers the image. Pixels moved past the edge are not thrown away: they are kept
+// in L.outside = { canvas, x, y } (the doc area of it stays clear) and come back when moved in again.
+
+/** The whole layer, inside and outside the image: { canvas, x, y } in document coordinates. */
+export function layerFull(L) {
+  const o = L.outside;
+  if (!o) return { canvas: L.canvas, x: 0, y: 0 };
+  const x0 = Math.min(0, o.x), y0 = Math.min(0, o.y);
+  const x1 = Math.max(E.doc.w, o.x + o.canvas.width), y1 = Math.max(E.doc.h, o.y + o.canvas.height);
+  const c = makeCanvas(x1 - x0, y1 - y0), cx = c.getContext('2d');
+  cx.drawImage(o.canvas, o.x - x0, o.y - y0);
+  cx.drawImage(L.canvas, -x0, -y0);
+  return { canvas: c, x: x0, y: y0 };
+}
+/** Put a whole-layer picture back: new canvas for the image area, the rest (if any) kept outside. */
+export function splitFull(full, x, y, size = null) {
+  const W = size ? size.w : E.doc.w, H = size ? size.h : E.doc.h;
+  const inside = makeCanvas(W, H);
+  inside.getContext('2d').drawImage(full.canvas, x, y);
+  let outside = null;
+  if (x < 0 || y < 0 || x + full.canvas.width > W || y + full.canvas.height > H) {
+    const t = makeCanvas(full.canvas.width, full.canvas.height), tx = t.getContext('2d');
+    tx.drawImage(full.canvas, 0, 0);
+    tx.clearRect(-x, -y, W, H);   // the image area lives in the layer canvas
+    const b = alphaBox(t);
+    if (b) {
+      const c = makeCanvas(b.w, b.h);
+      c.getContext('2d').drawImage(t, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+      outside = { canvas: c, x: x + b.x, y: y + b.y };
+    }
+  }
+  return { canvas: inside, outside };
+}
+/** Bounding box of non-transparent pixels. */
+export function alphaBox(canvas) {
+  const w = canvas.width, hh = canvas.height;
+  if (!w || !hh) return null;
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, hh).data;
+  let x0 = w, y0 = hh, x1 = -1, y1 = -1;
+  for (let y = 0; y < hh; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) if (d[row + x * 4 + 3]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
+/** Move snapping: edges within a few screen pixels of the image edges stick to them (Alt: no snapping). */
+export const snapPrefs = Object.assign({ edges: true }, lsGet('ndws.snap.v1', {}));
+export const saveSnap = () => lsSet('ndws.snap.v1', snapPrefs);
+E.snapDelta = (b, dx, dy) => {
+  if (!snapPrefs.edges || E.keys.alt || !b) return [dx, dy];
+  const tol = 8 / E.view.zoom;
+  const best = (pos, size, d, max) => {
+    let out = d, bd = tol;
+    for (const [edge, target] of [[pos, 0], [pos + size, max], [pos, max], [pos + size, 0]]) {
+      const diff = target - (edge + d);
+      if (Math.abs(diff) < bd) { bd = Math.abs(diff); out = d + diff; }
+    }
+    return out;
+  };
+  return [Math.round(best(b.x, b.w, dx, E.doc.w)), Math.round(best(b.y, b.h, dy, E.doc.h))];
+};
+E.objBounds = (o) => objBounds(o);
 export function objBounds(o) {
   if (o.kind === 'raster') return { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
   if (o.corners) {
@@ -833,7 +910,9 @@ function build() {
   viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, nodeEl, hudEl, statusEl, posBox);
   layersEl = h('div.ed-layers');
   const right = h('div.ed-right', layersEl);
-  promptPanel = buildCanvasCard({ getDoc: () => E.doc, getPlan: () => currentPlan() });
+  promptPanel = buildCanvasCard({ getDoc: () => E.doc, getPlan: () => currentPlan(), keep: true });
+  /** A linked copy of the inpaint card, for the mask tool's options. */
+  E.canvasCardCopy = () => { const c = buildCanvasCard({ getDoc: () => E.doc, getPlan: () => currentPlan() }); c.render(); return c.el; };
   root.append(top, ribbonEl, viewEl, right);
   buildLayersPanel(layersEl);
 
@@ -858,7 +937,8 @@ function build() {
     const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/'));
     if (!f) return;
     const p = E.toDoc(e);
-    E.addObjectLayer(await blobToCanvas(f), { name: f.name.replace(/\.[^.]+$/, '').slice(0, 30) || 'Dropped image', cx: p.x, cy: p.y });
+    // dropped images come in at their own size (not scaled to the canvas); Move can scale them afterwards
+    E.addObjectLayer(await blobToCanvas(f), { name: f.name.replace(/\.[^.]+$/, '').slice(0, 30) || 'Dropped image', cx: p.x, cy: p.y, fit: false });
   });
   built = true;
 }

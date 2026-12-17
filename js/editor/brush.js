@@ -5,6 +5,7 @@
 import { h, toast, clamp, makeCanvas, hexToRgb, rgbToHex, lsGet, lsSet, debounce } from '../util.js';
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
 import { captureRect, clampRect, putRect, drawOutline, outlineCursor } from './editor.js';
+import { notchedSize } from './sizeSlider.js';
 import { blocksView, drawBlockCursor } from './mask.js';
 
 const DEFAULT_PRESETS = {
@@ -351,6 +352,13 @@ export const brushTool = {
   },
   onKeyUp() { E.requestDraw(); },
   options(el) { buildOptions(el); },
+  /** Floating size node at the top left of the canvas; its icon switches brush ⇄ eraser. */
+  node(el) {
+    const p = preset();
+    const er = brushState.active === 'eraser';
+    el.append(h('button.node-ic', { title: er ? 'Eraser — click for the brush (E)' : `${p.name} — click for the eraser (E)`, on: { click: toggleEraser } }, p.icon));
+    if (p.size != null) el.append(sizeSlider(p));
+  },
   panel(el) { buildPanel(el); },
 };
 
@@ -372,17 +380,15 @@ function stepSize(dir) {
   save(); E.refreshPanel(); E.requestDraw();
 }
 
-/** Size slider on a square-root scale (fine control for small brushes). */
-function sizeSlider(p, compact = false) {
+export const BRUSH_SIZES = [2, 5, 10, 20, 40, 80, 150, 250];
+/** Size slider that stops only at the preset sizes (the number box takes any size). */
+function sizeSlider(p) {
   const max = sizeMax(p);
-  const toS = (s) => Math.round(Math.sqrt(Math.max(0, (s - 1) / (max - 1))) * 1000);
-  const fromS = (v) => Math.max(1, Math.round(1 + (max - 1) * (v / 1000) ** 2));
-  const num = h('input.field.num', { type: 'number', min: 1, max, value: p.size });
-  const rng = h('input', { type: 'range', min: 0, max: 1000, value: toS(p.size) });
-  rng.addEventListener('input', () => { p.size = fromS(+rng.value); num.value = p.size; save(); E.requestDraw(); });
-  num.addEventListener('change', () => { p.size = clamp(+num.value || 1, 1, max); rng.value = toS(p.size); save(); });
-  return h('div.slider' + (compact ? '.compact' : ''), { title: 'Brush size ([ and ])' }, h('span.lbl', 'Size'), rng, num);
+  return notchedSize({ presets: BRUSH_SIZES.filter((v) => v <= max), get: () => p.size, max,
+    set: (v, final) => { p.size = v; save(); E.requestDraw(); if (final) E.refreshOptions(); } });
 }
+/** Brush ⇄ eraser (the icon on the floating size node). */
+function toggleEraser() { selectPreset(brushState.active === 'eraser' ? brushState.lastBrush || 'taper' : 'eraser'); }
 
 /** Quick settings (top of the tool box): preset strip and the settings used every few seconds. */
 function buildOptions(el) {
@@ -394,9 +400,7 @@ function buildOptions(el) {
   });
   el.append(strip, h('b.opt-title', p.name), h('span.opt-sep'));
   if (p.size != null) {
-    const max = sizeMax(p);
-    el.append(sizeSlider(p, true),
-      h('div.chips', [2, 5, 10, 20, 40, 80, 150].filter((s) => s <= max).map((s) => h('button.chip' + (p.size === s ? '.on' : ''), { on: { click: () => { p.size = s; save(); E.refreshOptions(); } } }, s))));
+    el.append(sizeSlider(p));
   }
   if (p.opacity != null) el.append(slider('Opacity', 0.05, 1, 0.01, p.opacity, (v) => { p.opacity = v; save(); }));
   if (p.kind === 'fill') el.append(slider('Tolerance', 0, 120, 1, p.tolerance, (v) => { p.tolerance = v; save(); }));
