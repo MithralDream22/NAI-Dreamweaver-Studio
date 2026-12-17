@@ -192,7 +192,8 @@ export const layerCmd = {
       E.doc.layers.splice(below ? i0 - 1 : 0, 0, m);
       E.doc.groups = E.doc.groups.filter((x2) => x2 !== g);
       E.doc.activeGroup = null; E.doc.activeId = m.id;
-    });
+      E.doc.mask.getContext('2d').clearRect(0, 0, E.doc.w, E.doc.h);   // the inpainting is done: clear the mask
+    }, { mask: true });
     toast(vis.length ? `Merged ${vis.length === 1 ? vis[0].name : vis.length + ' results'} into “${below?.name || 'Background'}”.` : 'No result was visible: the group was removed without changes.', { kind: 'ok' });
   },
   groupMove(gid, dir) {
@@ -575,6 +576,15 @@ function groupRow(g) {
 }
 const flushPanel = () => E.flushCoalesce?.();
 
+/** Show / hide a layer. In the inpaint results group only one result is shown at a time. */
+function setVisible(L, v) {
+  E.layersChange(v ? 'Show layer' : 'Hide layer', () => {
+    L.visible = v;
+    if (v && E.groupOf(L)?.kind === 'inpaint') for (const o of E.members(L.group)) if (o !== L) o.visible = false;
+  });
+}
+layerCmd.setVisible = setVisible;
+
 /** Right-click menu of a layer row. */
 function layerMenu(L) {
   const obj = L.kind === 'object';
@@ -584,7 +594,7 @@ function layerMenu(L) {
       : { label: '⤧ Convert to object layer (move, scale, rotate…)', fn: () => { layerCmd.transform(L, 'Convert to object layer'); E.setTool('move'); } },
     { label: '✎ Rename', fn: async () => { const n = await promptDialog('Rename layer', L.name); if (n) E.layersChange('Rename layer', () => { L.name = n.slice(0, 40); }); } },
     { label: '⧉ Duplicate', fn: () => layerCmd.duplicate() },
-    { label: L.visible ? '◌ Hide' : '👁 Show', fn: () => E.layersChange(L.visible ? 'Hide layer' : 'Show layer', () => { L.visible = !L.visible; }) },
+    { label: L.visible ? '◌ Hide' : '👁 Show', fn: () => setVisible(L, !L.visible) },
     !obj ? { label: L.lockAlpha ? '🔓 Unlock transparency' : '🔒 Lock transparency', fn: () => E.layersChange('Alpha lock', () => { L.lockAlpha = !L.lockAlpha; }) } : null,
     { sep: true },
     { label: '⤓ Merge down', fn: () => layerCmd.mergeDown(), disabled: !below || below.group !== L.group },
@@ -607,7 +617,7 @@ function layerRow(L, g) {
   }
   const name = h('span.ly-name', L.name);
   const row = h('div.ly-row' + (g ? '.in-group' : '') + (mini ? '.mini' : '') + (L.id === E.doc.activeId && !E.doc.activeGroup ? '.on' : '') + (L.visible ? '' : '.off'), { draggable: true, dataset: { id: L.id } },
-    h('button.ly-eye', { title: L.visible ? 'Hide' : 'Show', on: { click: (e) => { e.stopPropagation(); E.layersChange(L.visible ? 'Hide layer' : 'Show layer', () => { L.visible = !L.visible; }); } } }, L.visible ? '👁' : '◌'),
+    h('button.ly-eye', { title: mini ? (L.visible ? 'Hide' : 'Show this result (hides the others)') : L.visible ? 'Hide' : 'Show', on: { click: (e) => { e.stopPropagation(); setVisible(L, !L.visible); } } }, L.visible ? '👁' : '◌'),
     h('span.ly-thumb', th.c),
     h('div.ly-meta', name, mini ? null : h('span.ly-sub',
       L.kind === 'object' ? (SUB_NAME[subOf(L)] || 'Object') + (L.corners ? ' · perspective' : '') : 'Pixels',

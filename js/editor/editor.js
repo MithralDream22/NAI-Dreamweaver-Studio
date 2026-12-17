@@ -142,13 +142,18 @@ function restoreSnap(s) {
   E.changed(); E.emit('layers'); E.emit('restored'); E.refreshPanel();
 }
 /** Run fn as one undoable change of the layer stack / layer properties. */
-E.layersChange = (label, fn) => {
+E.layersChange = (label, fn, { mask = false } = {}) => {
   flushCoalesce();
   const before = snapshot();
+  const mBefore = mask ? cloneCanvas(E.doc.mask) : null;
   const r = fn();
   normalizeGroups();
   const after = snapshot();
-  pushEntry({ kind: 'custom', undo: () => restoreSnap(before), redo: () => restoreSnap(after), label });
+  const mAfter = mask ? cloneCanvas(E.doc.mask) : null;
+  // optionally the inpaint mask changes in the same undo step
+  const putMask = (c) => { if (!c) return; putRect(E.doc.mask, c, 0, 0); E.maskChanged(); };
+  pushEntry({ kind: 'custom', undo: () => { restoreSnap(before); putMask(mBefore); }, redo: () => { restoreSnap(after); putMask(mAfter); }, label });
+  if (mask) E.maskChanged();
   E.changed(); E.emit('layers'); E.refreshPanel();
   return r;
 };
@@ -965,10 +970,12 @@ async function runGenerate() {
     pushEntry({ kind: 'doc', before: prev, after: E.doc, label: 'Generation' });
     E.fit();
   } else {
-    // focused / re-stitched results only hold the part that changed; the rest of the layer stays clear
+    // the layer only holds what changed: inpaint results are cut to the masked 8×8 blocks NovelAI
+    // redrew, focused / re-stitched results to their area; the rest of the layer stays clear
     const L = newRasterLayer(E.doc.w, E.doc.h, 'Result');
     L.canvas.getContext('2d').drawImage(rec.region ? rec.region.patch : res, 0, 0);
     if (rec.region) area.rect = rec.region.plan.rect;
+    if (mask) clipToChanged(L.canvas, mask, rec);
     if (mask) addInpaintResult(L, inpaintSignature(area));
     else {
       // Img2Img: a full new picture on top; older layers stay underneath to compare
@@ -982,6 +989,23 @@ async function runGenerate() {
   toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge puts the visible one into the picture.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
 }
 E.generate = runGenerate;
+
+/** Cut an inpaint result to the mask blocks that were sent (in generation pixels: 8×8 blocks). */
+function clipToChanged(cv, mask, rec) {
+  const plan = rec.region?.plan;
+  const r = plan ? plan.rect : { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
+  const gw = plan ? plan.gw : rec.meta?.width || E.doc.w, gh = plan ? plan.gh : rec.meta?.height || E.doc.h;
+  // the mask as NovelAI got it: the area scaled to the generation size, quantised to 8×8 blocks
+  const m = makeCanvas(gw, gh), mx = m.getContext('2d');
+  mx.imageSmoothingQuality = 'high';
+  mx.drawImage(mask, r.x, r.y, r.w, r.h, 0, 0, gw, gh);
+  const blocks = gen.encodeMaskAlpha(m, gw, gh);
+  const clip = makeCanvas(E.doc.w, E.doc.h), cx = clip.getContext('2d');
+  cx.imageSmoothingEnabled = false;
+  cx.drawImage(blocks, 0, 0, gw, gh, r.x, r.y, r.w, r.h);
+  const x = cv.getContext('2d');
+  x.save(); x.globalCompositeOperation = 'destination-in'; x.drawImage(clip, 0, 0); x.restore();
+}
 
 /** What decides the numbering of inpaint results: the generation area and the prompt. */
 function inpaintSignature(area) {
