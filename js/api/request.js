@@ -58,7 +58,10 @@ export function buildBody(job) {
   if (caps.autoText) input = applyAutoText(input, chars.map((c) => sanitize(c.prompt)));
 
   const multi = chars.length > 0;
-  const center = (c) => caps.freeformPosition ? { x: r3(c.x), y: r3(c.y) } : { x: snapGrid(c.x), y: snapGrid(c.y) };
+  // AI's choice: use_coords off and every centre at the middle, exactly as NovelAI's site sends it, so
+  // positions placed earlier by hand can't leak into the request
+  const useCoords = multi && job.useCoords === true;
+  const center = (c) => !useCoords ? { x: 0.5, y: 0.5 } : caps.freeformPosition ? { x: r3(c.x), y: r3(c.y) } : { x: snapGrid(c.x), y: snapGrid(c.y) };
 
   const captions = chars.map((c, i) => {
     let cap = sanitize(c.prompt);
@@ -87,7 +90,7 @@ export function buildBody(job) {
   if (caps.varietyPlus) p.skip_cfg_above_sigma = job.varietyPlus ? varietySigma(job.width, job.height) : null;
   p.uc = uc;
   if (multi) p.characterPrompts = captions.map((c) => ({ prompt: c.char_caption, uc: '', center: c.centers[0], enabled: true }));
-  p.v4_prompt = { caption: { base_caption: input, char_captions: captions }, use_coords: job.useCoords ?? multi, use_order: true };
+  p.v4_prompt = { caption: { base_caption: input, char_captions: captions }, use_coords: useCoords, use_order: true };
   p.v4_negative_prompt = {
     caption: { base_caption: uc, char_captions: chars.map((c) => ({ char_caption: sanitize(c.uc), centers: [center(c.center)] })) },
     legacy_uc: false,

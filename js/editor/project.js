@@ -35,7 +35,7 @@ export async function projectBytes(E) {
     const id = fx.getImageData(0, 0, W, H);
     const box = alphaBox(id.data, W, H) || { x: 0, y: 0, w: 1, h: 1 };
     const crop = fx.getImageData(box.x, box.y, box.w, box.h);
-    const info = { id: L.id, kind: L.kind, name: L.name };
+    const info = { id: L.id, kind: L.kind, name: L.name, group: L.group || null };
     if (L.kind === 'object') {
       Object.assign(info, { sub: L.sub, params: L.params || null, cx: L.cx, cy: L.cy, sx: L.sx, sy: L.sy, rot: L.rot, corners: L.corners || null });
       if (!L.params) info.src = await canvasB64(L.canvas);   // pasted images / stamps keep their original pixels
@@ -50,7 +50,7 @@ export async function projectBytes(E) {
   const gray = new Uint8Array(W * H); let any = false;
   for (let i = 0; i < gray.length; i++) { gray[i] = md[i * 4 + 3]; if (gray[i]) any = true; }
   const channels = any ? [{ name: MASK_CHANNEL, gray, opacity: 0.5, visible: false, color: [255, 60, 110] }] : [];
-  const meta = { app: 'nai-dreamweaver-studio', v: 1, area: doc.area || null, sourceId: E.sourceId || null };
+  const meta = { app: 'nai-dreamweaver-studio', v: 1, area: doc.area || null, sourceId: E.sourceId || null, groups: doc.groups || [] };
   return writeXcf({ width: W, height: H, layers, channels, parasites: [{ name: DOC_PARASITE, data: JSON.stringify(meta) }] });
 }
 
@@ -84,6 +84,7 @@ export async function openProjectBytes(bytes, { newRasterLayer, makeObj }) {
     }
     Object.assign(L, { name: XL.name || L.name, opacity: XL.opacity, visible: XL.visible, blend: XL.blend || 'source-over' });
     if (L.kind === 'raster') L.lockAlpha = XL.lockAlpha;
+    if (info?.group) L.group = info.group;
     if (XL.active) activeId = L.id;
     layers.push(L);
   }
@@ -95,7 +96,7 @@ export async function openProjectBytes(bytes, { newRasterLayer, makeObj }) {
     for (let i = 0; i < W * H; i++) { img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = 255; img.data[i * 4 + 3] = ch.gray[i]; }
     mask.getContext('2d').putImageData(img, 0, 0);
   }
-  return { w: W, h: H, layers, activeId: activeId || layers[layers.length - 1].id, mask, area: meta.area || null, sourceId: meta.sourceId || null, fromGimp: !x.parasites[DOC_PARASITE] };
+  return { w: W, h: H, layers, groups: Array.isArray(meta.groups) ? meta.groups : [], activeId: activeId || layers[layers.length - 1].id, mask, area: meta.area || null, sourceId: meta.sourceId || null, fromGimp: !x.parasites[DOC_PARASITE] };
 }
 
 // ------------------------------------------------------------------ export

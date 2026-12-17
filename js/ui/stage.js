@@ -223,6 +223,7 @@ export function buildStage(stageEl, historyEl) {
       for (const k of ['steps', 'scale', 'sampler', 'noiseSchedule', 'cfgRescale', 'varietyPlus', 'modelKey', 'effort']) if (m[k] != null) patch[k] = m[k];
       if (m.width && m.height && current.meta.kind !== 'enhance') { patch.width = m.width; patch.height = m.height; }
       if (m.characters) patch.characters = m.characters.map((c) => ({ ...c }));
+      if (m.characters && typeof m.useCoords === 'boolean') patch.useCoords = m.useCoords;   // AI's choice or manual, as it was made
       if (m.interactions) patch.interactions = m.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] }));
     }
     // quality tags / UC preset written out in the prompt → switch the preset on instead

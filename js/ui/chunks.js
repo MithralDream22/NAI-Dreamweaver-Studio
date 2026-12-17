@@ -32,7 +32,7 @@ export function toggleChunks() {
   if (ui.open) build(); else { drawer?.remove(); drawer = null; }
 }
 export function restoreChunks() { if (ui.open && !drawer) build(); }
-events.on('editor', (open) => { if (drawer) drawer.style.display = open ? 'none' : ''; });
+// the canvas uses the main sidebar too, so the drawer stays available there (it sits above the canvas)
 
 const list = () => state.chunks.list;
 const ofType = (t) => list().filter((c) => c.type === t);

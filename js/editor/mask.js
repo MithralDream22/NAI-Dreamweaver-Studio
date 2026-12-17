@@ -5,8 +5,9 @@
 import { h, clamp, makeCanvas, lsGet, lsSet, popover } from '../util.js';
 import { seg, slider, switchEl } from '../ui/widgets.js';
 import * as gen from '../generate.js';
-import { clampRect, captureRect } from './editor.js';
+import { clampRect, captureRect, drawOutline, outlineCursor } from './editor.js';
 import { hasSelection, selectionCanvas } from './select.js';
+import { areaTool, areaControls, areaOf } from './area.js';
 
 let E = null;
 
@@ -214,7 +215,30 @@ function seg2(x, a, b, w) {
 function grow(b, p, r) {
   b.x0 = Math.min(b.x0, p.x - r); b.y0 = Math.min(b.y0, p.y - r); b.x1 = Math.max(b.x1, p.x + r); b.y1 = Math.max(b.y1, p.y + r);
 }
-function setMode(m) { ts.mode = m; saveTs(); E.refreshPanel(); E.requestDraw(); }
+function setMode(m) { ts.mode = m; saveTs(); E.refreshPanel(); E.syncCursor?.(); E.requestDraw(); }
+export const MASK_SIZES = [25, 50, 100, 150, 200, 250];
+let listSeq = 0;
+function setSize(v) { ts.size = clamp(Math.round(v), 1, 400); saveTs(); E.refreshOptions(); E.refreshNode?.(); E.requestDraw(); }
+/** Size slider with notches at the presets (it snaps to them when close). */
+function sizeSlider() {
+  const list = 'mask-size-presets-' + (++listSeq);
+  const rng = h('input', { type: 'range', min: 5, max: 300, step: 1, value: ts.size, list });
+  const dl = h('datalist', { id: list }, MASK_SIZES.map((v) => h('option', { value: v })));
+  const num = h('input.field.num', { type: 'number', min: 1, max: 400, value: ts.size });
+  rng.addEventListener('input', () => {
+    let v = +rng.value;
+    const near = MASK_SIZES.find((p) => Math.abs(p - v) <= 5);
+    if (near) { v = near; rng.value = v; }
+    num.value = v; ts.size = v; saveTs(); E.requestDraw();
+  });
+  rng.addEventListener('change', () => { saveTs(); E.refreshOptions(); });
+  num.addEventListener('change', () => setSize(+num.value || 1));
+  return h('div.slider.compact.notched', { title: 'Mask brush size ([ and ]); notches at the presets' }, h('span.lbl', 'Size'), rng, num, dl);
+}
+const presetChips = () => h('div.row.wrap.size-presets', MASK_SIZES.map((v) => h('button.btn.small' + (ts.size === v ? '.on' : ''), { title: `Brush size ${v}`, on: { click: () => setSize(v) } }, String(v))));
+/** Editing the generation area (🎯 Focus / 🧵 Re-Stitch box) is part of the mask tool. */
+export const areaEditing = () => E?.tool?.id === 'mask' && ts.mode === 'area';
+export function editArea() { if (E.tool?.id !== 'mask') E.setTool('mask'); setMode('area'); }
 function stepSize(dir) {
   const f = ts.size < 10 ? 1 : ts.size < 40 ? 2 : 5;
   ts.size = clamp(ts.size + dir * f, 1, 400); saveTs(); E.refreshOptions(); E.requestDraw();
@@ -262,10 +286,11 @@ export function drawBlockCursor(ctx, E, x, y, size, color, dashed = false) {
 }
 
 export const maskTool = {
-  id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: 'none',
+  id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: () => (ts.mode === 'area' ? 'crosshair' : view.blocks ? 'crosshair' : outlineCursor(ts.size)),
   help: 'Paint the area NovelAI should redraw. X switches pen ⇄ eraser (E eraser, P pen), [ ] size, Shift+click for straight lines, the pen\'s eraser end erases. H shows the mask with other tools; Q goes back to the previous tool.',
-  init(e) { E = e; E.on('mask', () => { if (E.tool?.id === 'mask' && !stroke) E.refreshPanel(); }); },
+  init(e) { E = e; E.editArea = editArea; E.areaEditing = areaEditing; E.on('mask', () => { if (E.tool?.id === 'mask' && !stroke) E.refreshPanel(); }); },
   onDown(pos, ev) {
+    if (ts.mode === 'area') { areaTool.onDown(pos, ev); return; }
     const byPen = ev.pointerType === 'pen' && (ev.button === 5 || (ev.buttons & 32) !== 0);
     const erase = ts.mode === 'eraser' || byPen;
     const c = strokeCanvas(), x = c.getContext('2d');
@@ -279,8 +304,9 @@ export const maskTool = {
     stroke = { erase, last: pos, b };
     maskTool._last = pos;
   },
-  onMove(pos) {
+  onMove(pos, ev) {
     hover = pos;
+    if (ts.mode === 'area') { areaTool.onMove(pos, ev); return; }
     if (!stroke) return;
     const x = strokeCanvas().getContext('2d');
     seg2(x, stroke.last, pos, ts.size);
@@ -288,9 +314,10 @@ export const maskTool = {
     stroke.last = pos;
     maskTool._last = pos;
   },
-  onHover(pos) { hover = pos; },
+  onHover(pos) { hover = pos; if (ts.mode === 'area') areaTool.onHover(pos); },
   onLeave() { hover = null; },
-  onUp() {
+  onUp(pos, ev) {
+    if (ts.mode === 'area') { areaTool.onUp(pos, ev); return; }
     const s = stroke;
     stroke = null;
     if (!s) return;
@@ -317,23 +344,18 @@ export const maskTool = {
     return previewCv;
   },
   drawScreen(ctx) {
-    if (!hover) return;
+    if (!hover || ts.mode === 'area') return;
     if (view.blocks) { drawBlockCursor(ctx, E, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser'); return; }
-    const s = E.toScreen(hover.x, hover.y), r = E.viewRect();
-    const cx = s.x - r.left, cy = s.y - r.top, rad = Math.max(1.5, (ts.size * E.view.zoom) / 2);
-    ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 3; ctx.stroke();
-    ctx.strokeStyle = view.color; ctx.lineWidth = 1.5;
-    if (ts.mode === 'eraser') ctx.setLineDash([4, 3]);
-    ctx.stroke();
-    ctx.restore();
+    drawOutline(ctx, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser');
   },
   statusText() { return ts.mode === 'eraser' ? 'mask eraser (X)' : 'mask pen (X)'; },
   onKey(e) {
     if (e.ctrlKey || e.metaKey) return false;   // Ctrl shortcuts belong to the editor
     const k = e.key.toLowerCase();
     if (k === 'x') { setMode(ts.mode === 'pen' ? 'eraser' : 'pen'); return true; }
+    if (k === 'a') { setMode(ts.mode === 'area' ? 'pen' : 'area'); return true; }
+    if (ts.mode === 'area' && areaTool.onKey(e)) return true;
+    if (/^[1-6]$/.test(k) && !e.shiftKey && !e.altKey) { setSize(MASK_SIZES[+k - 1]); return true; }
     if (k === 'e') { setMode('eraser'); return true; }
     if (k === 'p') { setMode('pen'); return true; }
     if (k === '[' || k === ']') { stepSize(k === ']' ? 1 : -1); return true; }
@@ -342,24 +364,31 @@ export const maskTool = {
     return false;
   },
   options(el) {
-    const max = 400;
-    const toS = (s) => Math.round(Math.sqrt(Math.max(0, (s - 1) / (max - 1))) * 1000);
-    const fromS = (v) => Math.max(1, Math.round(1 + (max - 1) * (v / 1000) ** 2));
-    const num = h('input.field.num', { type: 'number', min: 1, max, value: ts.size });
-    const rng = h('input', { type: 'range', min: 0, max: 1000, value: toS(ts.size) });
-    rng.addEventListener('input', () => { ts.size = fromS(+rng.value); num.value = ts.size; saveTs(); E.requestDraw(); });
-    num.addEventListener('change', () => { ts.size = clamp(+num.value || 1, 1, max); rng.value = toS(ts.size); saveTs(); });
     el.append(
-      seg([['pen', '✏️ Pen'], ['eraser', '🧽 Eraser']], ts.mode, setMode),
-      h('kbd', { title: 'Switch pen / eraser' }, 'X'),
-      maskDisplayButton('🎨 Display ▾'),
-      h('div.slider.compact', { title: 'Size ([ and ])' }, h('span.lbl', 'Size'), rng, num),
+      seg([['pen', '✏️ Pen'], ['eraser', '🧽 Eraser'], ['area', '🎯 Area']], ts.mode, setMode),
+      h('kbd', { title: 'X: pen ⇄ eraser · A: edit the generation area' }, 'X'),
+      maskDisplayButton('🎨 Display ▾'));
+    if (ts.mode !== 'area') el.append(sizeSlider(), presetChips());
+    el.append(
       h('button.btn.small', { title: 'Invert mask (Shift+I)', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
       h('button.btn.small', { title: 'Mask everything', on: { click: () => maskOp('all') } }, '■ All'),
       h('button.btn.small.danger', { title: 'Clear mask (Delete)', on: { click: () => maskOp('clear') } }, '✕ Clear'));
   },
+  /** Small floating settings at the top left of the canvas. */
+  node(el) {
+    if (ts.mode === 'area') { el.append(h('span.small', '🎯 Drag the generation area'), h('button.btn.small', { on: { click: () => setMode('pen') } }, '✏️ Back to mask')); return; }
+    el.append(h('span.node-ic', ts.mode === 'eraser' ? '🧽' : '✏️'), sizeSlider());
+  },
   panel(el) {
     const has = gen.maskHasContent(E.doc.mask);
+    // generation area (was the separate Area tool): mode, summary, and the box settings while editing it
+    el.append(h('div.col.mask-area', h('b.small', '🎯 Generation area'), ...areaControls({ compact: true })));
+    if (ts.mode === 'area' || areaOf(E.doc).mode !== 'whole') {
+      const box = h('div.col');
+      areaTool.panel(box);
+      if (ts.mode !== 'area' && areaOf(E.doc).mode !== 'whole') box.prepend(h('button.btn.small', { title: 'Move / resize the area box on the canvas (A)', on: { click: () => setMode('area') } }, '✎ Edit area box'));
+      el.append(box);
+    }
     el.append(
       h('div.row', h('span.chip' + (has ? '.on' : ''), has ? '● Mask set — Generate inpaints' : '○ No mask — Generate does Img2Img')),
       h('div.btn-grid',

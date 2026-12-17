@@ -62,12 +62,12 @@ export function areaControls({ compact = false } = {}) {
   const big = tooBig();
   const plan = currentPlan();
   const modes = [['whole', 'Whole'], ['focus', '🎯 Focus'], ['stitch', '🧵 Re-Stitch']];
-  const s = seg(modes, a.mode, (v) => { setArea(v); if (v !== 'whole' && E.tool?.id !== 'area') E.setTool('area'); });
+  const s = seg(modes, a.mode, (v) => { setArea(v); if (v !== 'whole') E.editArea?.(); else E.refreshPanel(); });
   s.title = 'Generation area';
   const out = [h('div.row.wrap', h('span.small.muted', 'Area'), s)];
   const sum = areaSummary(plan);
   if (sum) out.push(h('p.small' + (sum.startsWith('⚠') ? '.warn-text' : '.muted'), sum));
-  if (big && a.mode === 'whole') out.push(h('button.btn.small', { on: { click: () => { setArea('stitch'); E.setTool('area'); } } }, '🧵 Use Re-Stitcher'));
+  if (big && a.mode === 'whole') out.push(h('button.btn.small', { on: { click: () => { setArea('stitch'); E.editArea?.(); } } }, '🧵 Use Re-Stitcher'));
   if (a.mode === 'focus' && !compact) {
     const fr = seg([['free', '≤ 1 MP (free)'], ['max', '≤ 3 MP (detail)']], state.gen.i2i.focusRes || 'free', (v) => { state.gen.i2i.focusRes = v; setGen({ i2i: state.gen.i2i }, 'editor'); E.emit('area'); E.requestDraw(); });
     fr.title = 'Resolution the focus area is sent at. ≤ 1 MP is free with Opus (up to 28 steps).';
@@ -105,14 +105,15 @@ const handlePts = (r) => [
 /** Drawn by the editor under every tool's overlay. */
 export function drawAreaOverlay(ctx) {
   const plan = currentPlan();
-  if (plan) drawArea(ctx, plan, E.tool?.id === 'area');
+  if (plan) drawArea(ctx, plan, !!E.areaEditing?.());
 }
 
 // ------------------------------------------------------------------ tool
 
 let drag = null;
 export const areaTool = {
-  id: 'area', icon: '🎯', label: 'Generation area', short: 'Area', key: 'A', cursor: 'crosshair', allowMouse: true, sepAfter: true,
+  // no longer on the ribbon: the mask tool's 🎯 Area mode uses these handlers
+  id: 'area', icon: '🎯', label: 'Generation area', short: 'Area', cursor: 'crosshair', allowMouse: true, hidden: true,
   help: 'Choose what NovelAI gets. 🎯 Focus: drag a box around the part to inpaint (the mask must be inside); only that box is sent, at up to 1 MP, so it stays free and gets more detail. 🧵 Re-Stitch: for images too big for NovelAI — drag the full-resolution window where it should work; the rest of the image is kept and stitched back.',
   init(e) {
     E = e;

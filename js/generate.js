@@ -397,7 +397,7 @@ export async function generate(opts = {}) {
       width, height, seed, steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule,
       cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus, transparent: g.transparent,
       characters: plan && fullCanvas ? chars.map((c) => ({ ...c, center: mapCenter(c.center, plan, fullCanvas.width, fullCanvas.height) })) : chars,
-      interactions, useCoords: g.useCoords && chars.length > 0 ? true : undefined,
+      interactions, useCoords: chars.length > 0 && g.useCoords === true,
       image, mask, strength: action === 'generate' ? undefined : strengthFor(action === 'infill'), noise: g.i2i.noise, colorCorrect: g.i2i.colorCorrect,
       ...opts.extra,
     };
@@ -416,7 +416,7 @@ export async function generate(opts = {}) {
       kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: effortForcedHigh(g, action === 'infill') ? 'high' : g.effort, seed,
       prompt: g.prompt, uc: g.uc, quality: g.quality, ucPreset: g.ucPreset, furry: g.furry,
       resolved: { prompt: parts.raw.prompt, uc: parts.raw.uc, characters: Object.fromEntries(parts.raw.chars) }, styles: parts.raw.styles,
-      characters: g.characters.map((c) => ({ ...c })), interactions: g.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] })),
+      characters: g.characters.map((c) => ({ ...c })), useCoords: job.useCoords, interactions: g.interactions.map((i) => ({ ...i, sources: [...i.sources], targets: [...i.targets] })),
       steps: g.steps, scale: g.scale, sampler: g.sampler, noiseSchedule: g.noiseSchedule, cfgRescale: g.cfgRescale, varietyPlus: g.varietyPlus,
       width: plan ? fullCanvas.width : width, height: plan ? fullCanvas.height : height, strength: job.strength, noise: job.noise, sourceId: base.sourceId,
       ...(plan ? { region: { mode: plan.mode, rect: plan.rect, sent: [plan.gw, plan.gh] } } : {}),
@@ -561,7 +561,7 @@ export function naiMetaToOurs(c) {
   return {
     ...stripFur(v4?.base_caption ?? c.prompt ?? ''), uc: v4n?.base_caption ?? c.uc ?? '', quality: false, ucPreset: 'none',
     seed: c.seed, steps: c.steps, scale: c.scale, sampler: c.sampler, noiseSchedule: c.noise_schedule, cfgRescale: c.cfg_rescale,
-    width: c.width, height: c.height, characters: chars, interactions, model: c.request_type || c._source,
+    width: c.width, height: c.height, characters: chars, useCoords: chars.length ? !!c.v4_prompt?.use_coords : undefined, interactions, model: c.request_type || c._source,
   };
 }
 /** "fur dataset" is not imported as a tag: it switches furry mode on instead. */

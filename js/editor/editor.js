@@ -4,7 +4,7 @@
 //  * The inpaint mask is its own tool with a NovelAI-style display (colour, opacity, border, pattern).
 //  * Tools sit in a ribbon at the top; a compact prompt panel on the left generates img2img / inpaint.
 // Tools ported from the NovelAI Creative Studio userscripts (Core, Brushworks, Layers, Text & Shapes,
-// Recomposite, Motion & Impact FX).
+// Motion & Impact FX).
 
 import { h, clear, toast, popupMenu, pickFiles, makeCanvas, cloneCanvas, clamp, isTyping, confirmDialog, downloadBlob, canvasToBlob, blobToCanvas, resizeCanvas, Emitter, uid, lsGet, lsSet } from '../util.js';
 import { state, events, setGen, touchGen, setSettings } from '../state.js';
@@ -21,7 +21,6 @@ import { moveTool, buildLayersPanel } from './layers.js';
 import { shapesTool } from './textshapes.js';
 import { textTool, bubbleTool } from './textTools.js';
 import { fxTool } from './fx.js';
-import { recompTool, setSnapshot } from './recomposite.js';
 import { guides, rulerTool } from './guides.js';
 import { stampsTool } from './stamps.js';
 import { openExtend } from './extend.js';
@@ -68,20 +67,78 @@ export function newDoc(canvas, mask = null) {
   const m = makeCanvas(w, hh);
   const mx = m.getContext('2d', { willReadFrequently: true });
   if (mask) mx.drawImage(mask, 0, 0, w, hh);
-  return { w, h: hh, layers: [bg], activeId: bg.id, mask: m };
+  return { w, h: hh, layers: [bg], groups: [], activeId: bg.id, activeGroup: null, mask: m };
 }
 
 E.layer = (id) => E.doc.layers.find((l) => l.id === id) || null;
+
+// ------------------------------------------------------------------ layer groups
+// The stack stays a flat list (bottom first); a layer's `group` names its group, and the members of a
+// group are always next to each other. Groups: { id, name, visible, opacity, blend, collapsed, kind }
+// where kind 'inpaint' is the automatic group that collects inpaint results.
+E.group = (id) => (id && E.doc.groups?.find((g) => g.id === id)) || null;
+E.groupOf = (L) => (L?.group ? E.group(L.group) : null);
+E.members = (gid) => E.doc.layers.filter((l) => l.group === gid);
+/** Visible on the canvas: the layer and its group are switched on. */
+E.isVisible = (L) => !!L && L.visible && E.groupOf(L)?.visible !== false;
+/** Keep each group's layers together (at the place of its lowest layer) and drop empty groups. */
+export function normalizeGroups(doc = E.doc) {
+  doc.groups ||= [];
+  for (const L of doc.layers) if (L.group && !doc.groups.some((g) => g.id === L.group)) delete L.group;
+  const out = [], done = new Set();
+  for (const L of doc.layers) {
+    if (!L.group) { out.push(L); continue; }
+    if (done.has(L.group)) continue;
+    done.add(L.group);
+    out.push(...doc.layers.filter((l) => l.group === L.group));
+  }
+  doc.layers = out;
+  doc.groups = doc.groups.filter((g) => done.has(g.id));
+  if (doc.activeGroup && !done.has(doc.activeGroup)) doc.activeGroup = null;
+}
+E.normalizeGroups = () => normalizeGroups(E.doc);
+let groupTmp = null;
+/** Draw the stack into ctx (any transform), honouring group visibility, opacity and blend mode. */
+export function drawStack(x, { exclude = null, only = null, draw = drawObj } = {}) {
+  const A = E.doc.layers;
+  const use = (L) => L.visible && L.id !== exclude && (!only || only.includes(L.id));
+  for (let i = 0; i < A.length;) {
+    const g = E.groupOf(A[i]);
+    if (!g) { if (use(A[i])) draw(x, A[i]); i++; continue; }
+    let j = i;
+    while (j < A.length && A[j].group === g.id) j++;
+    if (g.visible !== false) {
+      const plain = (g.opacity ?? 1) >= 1 && (!g.blend || g.blend === 'source-over');
+      if (plain) { for (let k = i; k < j; k++) if (use(A[k])) draw(x, A[k]); }
+      else {
+        // the group is composited on its own first, then blended as one picture (like GIMP)
+        const W = x.canvas.width, H = x.canvas.height;
+        if (!groupTmp || groupTmp.width !== W || groupTmp.height !== H) groupTmp = makeCanvas(W, H);
+        const t = groupTmp.getContext('2d');
+        t.setTransform(1, 0, 0, 1, 0, 0); t.clearRect(0, 0, W, H);
+        t.setTransform(x.getTransform()); t.imageSmoothingEnabled = x.imageSmoothingEnabled; t.imageSmoothingQuality = x.imageSmoothingQuality;
+        for (let k = i; k < j; k++) if (use(A[k])) draw(t, A[k]);
+        x.save(); x.setTransform(1, 0, 0, 1, 0, 0);
+        x.globalAlpha = g.opacity ?? 1; x.globalCompositeOperation = g.blend || 'source-over';
+        x.drawImage(groupTmp, 0, 0);
+        x.restore();
+      }
+    }
+    i = j;
+  }
+}
+E.drawStack = drawStack;
 E.active = () => E.layer(E.doc.activeId);
 E.activeObject = () => { const l = E.active(); return l && l.kind === 'object' ? l : null; };
-E.setActive = (id) => { if (E.doc.activeId === id) return; flushCoalesce(); E.doc.activeId = id; E.emit('layers'); E.emit('active'); E.refreshPanel(); E.requestDraw(); };
+E.setActive = (id) => { if (E.doc.activeId === id && !E.doc.activeGroup) return; flushCoalesce(); E.doc.activeId = id; E.doc.activeGroup = null; E.emit('layers'); E.emit('active'); E.refreshPanel(); E.requestDraw(); };
 
 /** Snapshot of the layer stack (canvases are shared; pixel edits have their own undo entries). */
 const cloneLayer = (l) => ({ ...l, corners: l.corners?.map((c) => ({ ...c })) || null, params: l.params ? JSON.parse(JSON.stringify(l.params)) : l.params });
-const snapshot = () => ({ layers: E.doc.layers.map(cloneLayer), activeId: E.doc.activeId });
+const snapshot = () => ({ layers: E.doc.layers.map(cloneLayer), groups: (E.doc.groups || []).map((g) => ({ ...g })), activeId: E.doc.activeId, activeGroup: E.doc.activeGroup || null });
 function restoreSnap(s) {
   E.doc.layers = s.layers.map(cloneLayer);
-  E.doc.activeId = s.activeId;
+  E.doc.groups = s.groups.map((g) => ({ ...g }));
+  E.doc.activeId = s.activeId; E.doc.activeGroup = s.activeGroup;
   E.changed(); E.emit('layers'); E.emit('restored'); E.refreshPanel();
 }
 /** Run fn as one undoable change of the layer stack / layer properties. */
@@ -89,6 +146,7 @@ E.layersChange = (label, fn) => {
   flushCoalesce();
   const before = snapshot();
   const r = fn();
+  normalizeGroups();
   const after = snapshot();
   pushEntry({ kind: 'custom', undo: () => restoreSnap(before), redo: () => restoreSnap(after), label });
   E.changed(); E.emit('layers'); E.refreshPanel();
@@ -118,7 +176,12 @@ function flushCoalesce() {
 E.flushCoalesce = flushCoalesce;
 
 E.addLayer = (layer, { above = E.doc.activeId, select = true, label = 'New layer' } = {}) => E.layersChange(label, () => {
-  const i = E.doc.layers.findIndex((l) => l.id === above);
+  let i = E.doc.layers.findIndex((l) => l.id === above);
+  const ref = E.doc.layers[i], g = E.groupOf(ref);
+  // a new layer joins the group of the layer it is put above — except the inpaint results group,
+  // which only takes results: other layers go above the whole group
+  if (g?.kind === 'inpaint' && layer.group !== g.id) { while (E.doc.layers[i + 1]?.group === g.id) i++; delete layer.group; }
+  else if (g && layer.group === undefined) layer.group = g.id;
   E.doc.layers.splice(i < 0 ? E.doc.layers.length : i + 1, 0, layer);
   if (select) E.doc.activeId = layer.id;
   return layer;
@@ -146,7 +209,7 @@ E.rasterTarget = () => {
 export function rasterizeLayer(L) {
   return E.layersChange('Rasterise layer', () => {
     const r = newRasterLayer(E.doc.w, E.doc.h, L.name);
-    Object.assign(r, { id: L.id, visible: L.visible, opacity: L.opacity, blend: L.blend });
+    Object.assign(r, { id: L.id, visible: L.visible, opacity: L.opacity, blend: L.blend, group: L.group });
     drawObj(r.canvas.getContext('2d'), { ...L, opacity: 1, blend: 'source-over', visible: true });
     E.doc.layers[E.doc.layers.indexOf(L)] = r;
     return r;
@@ -199,7 +262,7 @@ export function objBounds(o) {
 export function flatten({ exclude = null, only = null } = {}) {
   const c = makeCanvas(E.doc.w, E.doc.h);
   const x = c.getContext('2d');
-  for (const L of E.doc.layers) if (L.visible && L.id !== exclude && (!only || only.includes(L.id))) drawObj(x, L);
+  drawStack(x, { exclude, only });
   return c;
 }
 E.composite = () => (compCache ||= flatten());
@@ -252,6 +315,33 @@ export function captureRect(canvas, x, y, w, hh) {
   c.getContext('2d').drawImage(canvas, x, y, w, hh, 0, 0, w, hh);
   return c;
 }
+/** Put a saved region back. ('copy' compositing would clear everything outside the region.) */
+/** Round brush outline with a small centre mark, in screen space. */
+export function drawOutline(ctx, x, y, docSize, color = '#fff', dashed = false) {
+  const s = E.toScreen(x, y), r = E.viewRect();
+  const cx = s.x - r.left, cy = s.y - r.top, rad = Math.max(1.5, (docSize * E.view.zoom) / 2);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(0,0,0,.72)'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = 1.4;
+  if (dashed) ctx.setLineDash([4, 3]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // centre mark, so the exact spot is visible with big brushes
+  ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.fillRect(cx - 2, cy - 2, 4, 4);
+  ctx.fillStyle = color; ctx.fillRect(cx - 1, cy - 1, 2, 2);
+  ctx.restore();
+}
+/** Cursor for outline tools: the outline replaces the arrow once it is big enough to aim with. */
+export const outlineCursor = (docSize) => (docSize * E.view.zoom >= 9 ? 'none' : 'crosshair');
+export function putRect(cv, img, x, y) {
+  const ctx = cv.getContext('2d');
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  ctx.clearRect(x, y, img.width, img.height);
+  ctx.drawImage(img, x, y);
+  ctx.restore();
+}
 export function clampRect(x, y, w, hh) {
   const x0 = clamp(Math.floor(x), 0, E.doc.w), y0 = clamp(Math.floor(y), 0, E.doc.h);
   const x1 = clamp(Math.ceil(x + w), 0, E.doc.w), y1 = clamp(Math.ceil(y + hh), 0, E.doc.h);
@@ -292,10 +382,7 @@ function applyEntry(en, dir) {
   if (en.kind === 'rect') {
     const cv = en.target === 'mask' ? E.doc.mask : E.layer(en.target)?.canvas;
     if (cv) {
-      const ctx = cv.getContext('2d');
-      ctx.save(); ctx.globalCompositeOperation = 'copy';
-      ctx.drawImage(dir === 'undo' ? en.before : en.after, en.x, en.y);
-      ctx.restore();
+      putRect(cv, dir === 'undo' ? en.before : en.after, en.x, en.y);
     }
     if (en.target === 'mask') E.maskChanged(); else { E.changed(); E.emit('pixels', en.target); }
   } else if (en.kind === 'custom') (dir === 'undo' ? en.undo : en.redo)();
@@ -352,14 +439,13 @@ function draw() {
   x.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * panX, dpr * panY);
   x.imageSmoothingEnabled = zoom < 2;
   x.imageSmoothingQuality = 'high';
-  for (const L of E.doc.layers) {
-    if (!L.visible) continue;
+  drawStack(x, { draw: (cx, L) => {
     const isActive = L.id === E.doc.activeId;
     const sub = isActive ? E.tool?.previewLayer?.(L) : null;
-    if (sub) drawObj(x, { ...L, canvas: sub });
-    else drawObj(x, L);
-    if (isActive) E.tool?.drawAboveLayer?.(x, L);
-  }
+    if (sub) drawObj(cx, { ...L, canvas: sub });
+    else drawObj(cx, L);
+    if (isActive) E.tool?.drawAboveLayer?.(cx, L);
+  } });
   if (maskDisplay.visible()) maskDisplay.draw(x, E.tool?.previewMask?.());
   if (!E.charPos) drawAreaOverlay(x);
   if (E.charPos) {
@@ -419,6 +505,21 @@ function wantsPan(e) {
 const pressure = (e) => (e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.5) : 1);
 
 const capture = (e) => { try { viewCv.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ } };
+let hovering = false;
+function leaveCanvas() {
+  if (!hovering) return;
+  hovering = false;
+  E.tool?.onLeave?.();
+  E.requestDraw();
+}
+/** System cursor: hidden only while a brush outline is drawn in its place and big enough to aim with. */
+function syncCursor() {
+  if (!viewEl || E.charPos) return;
+  const t = E.tool;
+  const c = pan ? 'grabbing' : spaceHeld ? 'grab' : typeof t?.cursor === 'function' ? t.cursor() : t?.cursor || 'crosshair';
+  if (viewEl.style.cursor !== c) viewEl.style.cursor = c;
+}
+E.syncCursor = syncCursor;
 function onPointerDown(e) {
   viewEl.focus({ preventScroll: true });
   if (e.pointerType === 'pen' && !penSeen) { penSeen = true; lsSet('ndws.penSeen', true); syncTouchBtn(); }
@@ -465,6 +566,8 @@ function onPointerMove(e) {
   if (pan) { E.view.panX = pan.px + e.clientX - pan.x; E.view.panY = pan.py + e.clientY - pan.y; E.requestDraw(); return; }
   const p = E.toDoc(e);
   lastPos = p;
+  hovering = true;
+  syncCursor();
   if (E.charPos) { viewEl.style.cursor = markerAt(p) ? 'grab' : 'default'; E.requestDraw(); return; }
   if (toolPointer === e.pointerId) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
@@ -479,7 +582,7 @@ function onPointerUp(e) {
     const c = markerDrag.c;
     markerDrag = null;
     if (!modelByKey(state.gen.modelKey).caps.freeformPosition) { c.x = snapCell(c.x); c.y = snapCell(c.y); }
-    if (!state.gen.useCoords) state.gen.useCoords = true;
+    if (!state.gen.useCoords) setGen({ useCoords: true }, 'editor');   // emits, so every view shows "Manual"
     touchGen('characters');
     events.emit('gen', { characters: 'reload' });
     renderPosBox();
@@ -496,13 +599,13 @@ function onWheel(e) {
   else { E.view.panX -= e.deltaX; E.view.panY -= e.deltaY; E.requestDraw(); }
 }
 
-const TOOL_KEYS = { o: 'bubble', a: 'area', b: 'brush', m: 'select', w: 'select', v: 'move', t: 'text', u: 'shapes', k: 'fx', r: 'recomp', s: 'stamps', g: 'brush' };
+const TOOL_KEYS = { o: 'bubble', b: 'brush', m: 'select', w: 'select', v: 'move', t: 'text', u: 'shapes', k: 'fx', s: 'stamps', g: 'brush' };
 function onKey(e) {
   if (!root || root.hidden) return;
   E.keys.shift = e.shiftKey; E.keys.alt = e.altKey; E.keys.ctrl = e.ctrlKey || e.metaKey;
-  if (e.type === 'keyup') { if (e.code === 'Space') { spaceHeld = false; viewEl.style.cursor = E.tool?.cursor || 'crosshair'; } E.tool?.onKeyUp?.(e); return; }
+  if (e.type === 'keyup') { if (e.code === 'Space') { spaceHeld = false; syncCursor(); } E.tool?.onKeyUp?.(e); return; }
   if (isTyping() || document.querySelector('.modal-wrap, .popup-menu')) return;
-  if (e.code === 'Space') { spaceHeld = true; viewEl.style.cursor = 'grab'; e.preventDefault(); return; }
+  if (e.code === 'Space') { spaceHeld = true; syncCursor(); e.preventDefault(); return; }
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? E.redo() : E.undo(); return; }
   if (mod && k === 'y') { e.preventDefault(); E.redo(); return; }
@@ -513,6 +616,7 @@ function onKey(e) {
   if (E.tool?.onKey?.(e)) { e.preventDefault(); return; }
   if (mod && k === 'v') { pasteFromClipboard(); e.preventDefault(); return; }
   if (mod && k === 'j') { e.preventDefault(); E.emit('layerCmd', 'duplicate'); return; }
+  if (mod && k === 'g') { e.preventDefault(); E.emit('layerCmd', 'groupNew'); return; }
   if (mod && k === 'e') { e.preventDefault(); E.emit('layerCmd', 'mergeDown'); return; }
   if (mod && e.shiftKey && k === 'n') { e.preventDefault(); E.emit('layerCmd', 'new'); return; }
   if (mod && k === 't') { e.preventDefault(); setTool('move'); E.emit('layerCmd', 'transform'); return; }
@@ -521,6 +625,7 @@ function onKey(e) {
   if (k === 'h') { maskDisplay.toggle(); E.refreshPanel(); return; }
   if (k === 'f' && e.shiftKey) { E.fit(); return; }
   if (k === 'q') { if (E.tool?.id === 'mask') setTool(E.prevTool && E.prevTool !== 'mask' ? E.prevTool : 'brush'); else setTool('mask'); return; }
+  if (k === 'a') { E.editArea?.(); return; }   // generation area: part of the mask tool
   const t = TOOL_KEYS[k];
   if (t && E.tool?.id !== t) setTool(t);
   if (k === 'w') E.emit('selectShape', 'wand');
@@ -584,6 +689,7 @@ export function toggleCharPos(on = !E.charPos) {
   posBtn?.classList.toggle('on', on);
   viewEl?.classList.toggle('charpos', on);
   if (on) E.setHud(null);
+  renderNode();
   renderPosBox();
   E.requestDraw();
 }
@@ -609,10 +715,13 @@ export function bakeObj(o, label = 'Stamp copy') {
 
 let inPanel = false;
 const COLOR_TOOLS = new Set(['brush', 'text', 'bubble', 'shapes', 'fx']);
-const TOOLS = [brushTool, maskTool, areaTool, selectTool, moveTool, textTool, bubbleTool, shapesTool, stampsTool, fxTool, recompTool, rulerTool];
-export function setTool(id) {
+const TOOLS = [brushTool, maskTool, areaTool, selectTool, moveTool, textTool, bubbleTool, shapesTool, stampsTool, fxTool, rulerTool];
+/** Pick a tool. Its options open in the sidebar (show: false keeps the sidebar as it is). */
+export function setTool(id, { show = true } = {}) {
   const t = E.tools[id];
-  if (!t || E.tool === t) return;
+  if (!t) return;
+  if (show && !t.hidden && root && !root.hidden && sidebarCanvas.active) showSideTab('tool');
+  if (E.tool === t) return;
   flushCoalesce();
   if (E.tool) E.prevTool = E.tool.id;
   E.tool?.deactivate?.();
@@ -620,11 +729,22 @@ export function setTool(id) {
   E.setHud(null);
   t.activate?.();
   ribbonEl.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === id));
-  viewEl.style.cursor = t.cursor || 'crosshair';
+  syncCursor();
   renderPanel();
+  renderNode();
   E.requestDraw();
 }
 E.setTool = setTool;
+
+/** Small floating settings for the current tool at the top left of the canvas (e.g. mask brush size). */
+let nodeEl = null;
+function renderNode() {
+  if (!nodeEl) return;
+  clear(nodeEl);
+  if (E.doc && !E.charPos) E.tool?.node?.(nodeEl);
+  nodeEl.classList.toggle('hidden', !nodeEl.childElementCount);
+}
+E.refreshNode = renderNode;
 
 /** Tool options live in a floating box over the canvas that folds open downwards (no inner scrolling
  *  unless it would run past the bottom of the view). Quick settings first, details below. */
@@ -646,6 +766,7 @@ function renderPanel() {
   autoColorTarget(toolPanel);
   if (sc) sc.scrollTop = keep;
   syncTabLabel();
+  renderNode();
   E.emit('panel');
 }
 function renderQuick() {
@@ -653,6 +774,7 @@ function renderQuick() {
   clear(tbQuick);
   E.tool?.options?.(tbQuick);
   tbQuick.classList.toggle('hidden', !tbQuick.childElementCount);
+  if (!inPanel) renderNode();
   if (!inPanel && toolPanel) autoColorTarget(toolPanel);
 }
 
@@ -707,7 +829,8 @@ function build() {
   tbDetail = h('div.tb-detail');
   toolPanel = h('div.ed-toolpanel', tbHead, tbQuick, tbDetail);
   colorBox = buildColorBox(E, { open: edUi.colorOpen, onToggle: (v) => { edUi.colorOpen = v; saveEdUi(); } });
-  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, hudEl, statusEl, posBox);
+  nodeEl = h('div.ed-node.hidden');
+  viewEl = h('div.ed-view', { tabindex: 0 }, viewCv, nodeEl, hudEl, statusEl, posBox);
   layersEl = h('div.ed-layers');
   const right = h('div.ed-right', layersEl);
   promptPanel = buildCanvasCard({ getDoc: () => E.doc, getPlan: () => currentPlan() });
@@ -718,7 +841,11 @@ function build() {
   viewCv.addEventListener('pointermove', onPointerMove);
   viewCv.addEventListener('pointerup', onPointerUp);
   viewCv.addEventListener('pointercancel', onPointerUp);
-  viewCv.addEventListener('pointerleave', () => { E.tool?.onLeave?.(); E.requestDraw(); });
+  // The brush outline belongs to the pointer that is over the canvas right now: it goes away as soon
+  // as the pointer is anywhere else (panels, overlays, outside the window, pen out of range).
+  viewCv.addEventListener('pointerleave', leaveCanvas);
+  document.addEventListener('pointermove', (e) => { if (hovering && e.target !== viewCv) leaveCanvas(); }, true);
+  window.addEventListener('blur', leaveCanvas);
   viewCv.addEventListener('wheel', onWheel, { passive: false });
   viewCv.addEventListener('contextmenu', (e) => e.preventDefault());
   viewCv.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
@@ -751,7 +878,6 @@ async function runGenerate() {
   if (!rec) return;
   events.emit('show', rec);
   const res = await blobToCanvas(rec.blob);
-  setSnapshot(resizeCanvas(source, res.width, res.height), 'Before last generation');
   if (res.width !== E.doc.w || res.height !== E.doc.h) {
     const prev = E.doc;
     E.doc = newDoc(res, null);
@@ -759,20 +885,55 @@ async function runGenerate() {
     pushEntry({ kind: 'doc', before: prev, after: E.doc, label: 'Generation' });
     E.fit();
   } else {
-    // the result goes on top as its own layer; older layers stay underneath to compare or restore
-    const n = E.doc.layers.filter((l) => /^Result/.test(l.name)).length + 1;
-    const L = newRasterLayer(E.doc.w, E.doc.h, `Result ${n}`);
     // focused / re-stitched results only hold the part that changed; the rest of the layer stays clear
+    const L = newRasterLayer(E.doc.w, E.doc.h, 'Result');
     L.canvas.getContext('2d').drawImage(rec.region ? rec.region.patch : res, 0, 0);
-    if (rec.region) { area.rect = rec.region.plan.rect; L.name += rec.region.plan.mode === 'focus' ? ' (focus)' : ' (stitched)'; }
-    E.layersChange('Generation', () => { E.doc.layers.push(L); E.doc.activeId = L.id; });
+    if (rec.region) area.rect = rec.region.plan.rect;
+    if (mask) addInpaintResult(L, inpaintSignature(area));
+    else {
+      // Img2Img: a full new picture on top; older layers stay underneath to compare
+      L.name = `Img2Img ${E.doc.layers.filter((l) => /^Img2Img/.test(l.name)).length + 1}`;
+      E.layersChange('Generation', () => { E.doc.layers.push(L); E.doc.activeId = L.id; E.doc.activeGroup = null; });
+    }
     if (mask && !state.settings.keepMaskAfterInpaint) { const c = E.beginEdit('mask'); E.doc.mask.getContext('2d').clearRect(0, 0, E.doc.w, E.doc.h); c('Clear mask'); }
   }
   E.sourceId = rec.id; E.meta = rec.meta;
   E.maskChanged(); E.changed(); E.emit('doc'); E.emit('layers'); E.refreshPanel();
-  toast('Result added as a new layer on top. Hide it to compare, or use Recomposite to bring parts back.', { kind: 'ok', ms: 4500 });
+  toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge puts the visible one into the picture.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
 }
 E.generate = runGenerate;
+
+/** What decides the numbering of inpaint results: the generation area and the prompt. */
+function inpaintSignature(area) {
+  const g = state.gen;
+  return JSON.stringify([area.mode, area.mode === 'whole' ? null : area.rect, g.prompt, g.uc, g.characters.map((c) => [c.enabled, c.prompt, c.uc])]);
+}
+/**
+ * Inpaint results collect in one 🎭 group at the top of the stack: only the newest is shown (the others
+ * stay to compare), numbered #1, #2… — the count restarts when the area or the prompt changes.
+ */
+function addInpaintResult(L, sig) {
+  E.layersChange('Inpaint result', () => {
+    const groups = E.doc.groups ||= [];
+    let g = [...groups].reverse().find((x) => x.kind === 'inpaint');
+    if (!g) {
+      g = { id: 'g' + Math.random().toString(36).slice(2, 9), name: 'Inpaint results', visible: true, opacity: 1, blend: 'source-over', collapsed: false, kind: 'inpaint', count: 0, sig: null };
+      groups.push(g);
+    }
+    if (g.sig !== sig) { g.count = 0; g.sig = sig; }
+    g.count = (g.count || 0) + 1;
+    g.visible = true;
+    L.name = `Inpaint #${g.count}`;
+    L.group = g.id;
+    for (const m of E.members(g.id)) m.visible = false;   // only the new result is shown
+    const mem = E.members(g.id);
+    const at = mem.length ? E.doc.layers.indexOf(mem[mem.length - 1]) + 1 : E.doc.layers.length;
+    E.doc.layers.splice(at, 0, L);
+    E.doc.activeId = L.id; E.doc.activeGroup = null;
+  });
+}
+E.addInpaintResult = addInpaintResult;
+E.inpaintSignature = inpaintSignature;
 
 // ------------------------------------------------------------------ projects
 
@@ -845,7 +1006,8 @@ export function openEditor({ canvas, mask = null, sourceId = null, meta = null, 
   E.doc = newDoc(canvas, mask);
   if (project) {
     // a saved project: its own layers, mask and generation area
-    E.doc = { w: project.w, h: project.h, layers: project.layers, activeId: project.activeId, mask: project.mask, area: project.area || undefined };
+    E.doc = { w: project.w, h: project.h, layers: project.layers, groups: project.groups || [], activeId: project.activeId, activeGroup: null, mask: project.mask, area: project.area || undefined };
+    normalizeGroups(E.doc);
     sourceId = sourceId || project.sourceId;
   }
   if (area) E.doc.area = { ...area };
@@ -859,7 +1021,7 @@ export function openEditor({ canvas, mask = null, sourceId = null, meta = null, 
   updateUndoButtons();
   E.tool?.deactivate?.();
   E.tool = null;
-  setTool(mask ? 'mask' : 'brush');
+  setTool(mask ? 'mask' : 'brush', { show: false });
   sidebarCanvas.enter({ card: promptPanel.el, toolPanel, costInfo: () => promptPanel.costInfo(), generate: () => runGenerate() });
   promptPanel.open(); syncSidebar();
   E.refreshPanel();
@@ -890,7 +1052,7 @@ function toggleSidebar() {
   requestAnimationFrame(() => E.requestDraw());
 }
 function syncTabLabel() {
-  if (E.tool) sidebarCanvas.setToolLabel(`${E.tool.icon} ${E.tool.short || E.tool.label} options`);
+  if (E.tool) sidebarCanvas.setToolLabel(`${E.tool.icon} ${E.tool.short || E.tool.label} tool`);
 }
 
 // ------------------------------------------------------------------ touch mode (fingers pan or paint)

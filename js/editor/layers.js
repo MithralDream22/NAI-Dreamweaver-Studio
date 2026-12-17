@@ -5,7 +5,7 @@
 
 import { h, clear, clamp, makeCanvas, cloneCanvas, promptDialog, popupMenu, toast } from '../util.js';
 import { slider, switchEl, select } from '../ui/widgets.js';
-import { drawObj, objBounds, makeObj, newRasterLayer } from './editor.js';
+import { drawObj, objBounds, makeObj, newRasterLayer, drawStack } from './editor.js';
 import { createTransformer, transformButtons, resetPerspective, objCorners, transformPrefs } from './transform.js';
 import { saveStampFromCanvas } from './stamps.js';
 import { maskOp } from './mask.js';
@@ -54,11 +54,11 @@ export const layerCmd = {
   mergeDown() {
     const L = E.active();
     const i = E.doc.layers.indexOf(L);
-    if (!L || i <= 0) { toast('Nothing below to merge into.'); return; }
     const below = E.doc.layers[i - 1];
+    if (!L || !below || below.group !== L.group) { toast(L?.group ? 'Nothing below in this group to merge into.' : 'Nothing below to merge into.'); return; }
     E.layersChange('Merge down', () => {
       const m = newRasterLayer(E.doc.w, E.doc.h, below.name);
-      Object.assign(m, { visible: below.visible, opacity: below.opacity, blend: below.blend, lockAlpha: below.lockAlpha });
+      Object.assign(m, { visible: below.visible, opacity: below.opacity, blend: below.blend, lockAlpha: below.lockAlpha, group: below.group });
       const x = m.canvas.getContext('2d');
       x.drawImage(renderLayer(below), 0, 0);
       if (L.visible) drawObj(x, L);
@@ -67,14 +67,14 @@ export const layerCmd = {
     });
   },
   mergeVisible() {
-    const vis = E.doc.layers.filter((l) => l.visible);
+    const vis = E.doc.layers.filter((l) => E.isVisible(l));
     if (vis.length < 2) return;
     E.layersChange('Merge visible', () => {
       const m = newRasterLayer(E.doc.w, E.doc.h, 'Merged');
       const x = m.canvas.getContext('2d');
-      for (const l of vis) drawObj(x, l);
+      drawStack(x, { only: vis.map((l) => l.id) });
       const first = E.doc.layers.indexOf(vis[0]);
-      E.doc.layers = E.doc.layers.filter((l) => !l.visible);
+      E.doc.layers = E.doc.layers.filter((l) => !vis.includes(l));
       E.doc.layers.splice(Math.min(first, E.doc.layers.length), 0, m);
       E.doc.activeId = m.id;
     });
@@ -83,8 +83,8 @@ export const layerCmd = {
     E.layersChange('Flatten image', () => {
       const m = newRasterLayer(E.doc.w, E.doc.h, 'Background');
       const x = m.canvas.getContext('2d');
-      for (const l of E.doc.layers) if (l.visible) drawObj(x, l);
-      E.doc.layers = [m];
+      drawStack(x);
+      E.doc.layers = [m]; E.doc.groups = [];
       E.doc.activeId = m.id;
     });
   },
@@ -111,10 +111,103 @@ export const layerCmd = {
     commit('Clear layer');
   },
   move(dir) {
+    if (E.doc.activeGroup) { layerCmd.groupMove(E.doc.activeGroup, dir); return; }
     const L = E.active();
     const a = E.doc.layers, i = a.indexOf(L), j = i + dir;
-    if (!L || j < 0 || j >= a.length) return;
+    if (!L) return;
+    const nb = a[j];
+    // at a group's edge a layer steps out of (or into) the group before it changes places
+    // at a group's edge the layer steps out of the group first (above it going up, below it going down)
+    if (L.group && nb?.group !== L.group) { E.layersChange('Move layer out of group', () => { delete L.group; }); return; }
+    if (!nb) return;
+    if (!L.group && nb.group) {
+      const g = E.group(nb.group);
+      if (g.kind === 'inpaint' || g.collapsed) {   // jump over the whole group
+        E.layersChange(dir > 0 ? 'Move layer up' : 'Move layer down', () => {
+          const mem = E.members(g.id); a.splice(i, 1);
+          const k = dir > 0 ? a.indexOf(mem[mem.length - 1]) + 1 : a.indexOf(mem[0]);
+          a.splice(k, 0, L);
+        });
+      } else E.layersChange('Move layer into group', () => { L.group = g.id; });
+      return;
+    }
     E.layersChange(dir > 0 ? 'Move layer up' : 'Move layer down', () => { [a[i], a[j]] = [a[j], a[i]]; });
+  },
+  // ---------------------------------------------------------------- groups
+  groupNew() {
+    const L = E.active();
+    if (!L) return;
+    const id = 'g' + Math.random().toString(36).slice(2, 9);
+    const n = (E.doc.groups || []).filter((g) => g.kind !== 'inpaint').length + 1;
+    E.layersChange('New group', () => {
+      E.doc.groups.push({ id, name: `Group ${n}`, visible: true, opacity: 1, blend: 'source-over', collapsed: false, kind: 'group' });
+      L.group = id;
+      E.doc.activeGroup = null;
+    });
+  },
+  ungroup(gid) {
+    const g = E.group(gid); if (!g) return;
+    E.layersChange('Ungroup', () => { for (const l of E.members(gid)) delete l.group; E.doc.groups = E.doc.groups.filter((x) => x !== g); E.doc.activeGroup = null; });
+  },
+  groupDelete(gid) {
+    const g = E.group(gid); if (!g) return;
+    if (E.members(gid).length === E.doc.layers.length) { toast('The last layers can’t all be deleted.'); return; }
+    E.layersChange('Delete group', () => {
+      const first = E.doc.layers.indexOf(E.members(gid)[0]);
+      E.doc.layers = E.doc.layers.filter((l) => l.group !== gid);
+      E.doc.groups = E.doc.groups.filter((x) => x !== g);
+      E.doc.activeGroup = null;
+      E.doc.activeId = (E.doc.layers[Math.max(0, first - 1)] || E.doc.layers[0]).id;
+    });
+  },
+  /** The whole group → one pixel layer (as it looks, with the group's opacity and mode). */
+  groupMerge(gid) {
+    const g = E.group(gid); if (!g) return;
+    const mem = E.members(gid);
+    E.layersChange('Merge group', () => {
+      const m = newRasterLayer(E.doc.w, E.doc.h, g.name);
+      drawStack(m.canvas.getContext('2d'), { only: mem.map((l) => l.id) });
+      m.visible = g.visible !== false;
+      const i = E.doc.layers.indexOf(mem[0]);
+      E.doc.layers = E.doc.layers.filter((l) => l.group !== gid);
+      E.doc.layers.splice(i, 0, m);
+      E.doc.groups = E.doc.groups.filter((x) => x !== g);
+      E.doc.activeGroup = null; E.doc.activeId = m.id;
+    });
+  },
+  /** Inpaint results: the visible results are merged into the layer under the group, then the group goes. */
+  inpaintMerge(gid) {
+    const g = E.group(gid); if (!g) return;
+    const mem = E.members(gid);
+    const vis = mem.filter((l) => l.visible);
+    const i0 = E.doc.layers.indexOf(mem[0]);
+    const below = E.doc.layers[i0 - 1];
+    E.layersChange('Merge inpaint results', () => {
+      const m = newRasterLayer(E.doc.w, E.doc.h, below?.name || 'Background');
+      const x = m.canvas.getContext('2d');
+      if (below) { x.drawImage(renderLayer(below), 0, 0); Object.assign(m, { visible: below.visible, opacity: below.opacity, blend: below.blend, lockAlpha: below.lockAlpha, group: below.group }); }
+      if (g.visible !== false && vis.length) { const t = makeCanvas(E.doc.w, E.doc.h); drawStack(t.getContext('2d'), { only: vis.map((l) => l.id) }); x.drawImage(t, 0, 0); }
+      E.doc.layers = E.doc.layers.filter((l) => l.group !== gid && l !== below);
+      E.doc.layers.splice(below ? i0 - 1 : 0, 0, m);
+      E.doc.groups = E.doc.groups.filter((x2) => x2 !== g);
+      E.doc.activeGroup = null; E.doc.activeId = m.id;
+    });
+    toast(vis.length ? `Merged ${vis.length === 1 ? vis[0].name : vis.length + ' results'} into “${below?.name || 'Background'}”.` : 'No result was visible: the group was removed without changes.', { kind: 'ok' });
+  },
+  groupMove(gid, dir) {
+    const a = E.doc.layers, mem = E.members(gid);
+    if (!mem.length) return;
+    const lo = a.indexOf(mem[0]), hi = a.indexOf(mem[mem.length - 1]);
+    const nb = a[dir > 0 ? hi + 1 : lo - 1];
+    if (!nb) return;
+    // jump over the neighbouring layer, or the whole neighbouring group
+    const block = nb.group ? E.members(nb.group) : [nb];
+    E.layersChange(dir > 0 ? 'Move group up' : 'Move group down', () => {
+      const rest = a.filter((l) => !mem.includes(l));
+      const k = dir > 0 ? rest.indexOf(block[block.length - 1]) + 1 : rest.indexOf(block[0]);
+      rest.splice(k, 0, ...mem);
+      E.doc.layers = rest;
+    });
   },
   toStamp() {
     const L = E.active();
@@ -143,7 +236,7 @@ const hitCv = makeCanvas(1, 1), hitCtx = hitCv.getContext('2d', { willReadFreque
 function hitLayer(p) {
   for (let i = E.doc.layers.length - 1; i >= 0; i--) {
     const L = E.doc.layers[i];
-    if (!L.visible) continue;
+    if (!E.isVisible(L)) continue;
     if (L.kind === 'object') { const b = objBounds(L); if (p.x < b.x || p.y < b.y || p.x > b.x + b.w || p.y > b.y + b.h) continue; }
     hitCtx.setTransform(1, 0, 0, 1, 0, 0);
     hitCtx.clearRect(0, 0, 1, 1);
@@ -314,10 +407,23 @@ function thumbFor(L, size = 40) {
   return c;
 }
 
+const LY_KEY = 'ndws.layersPanel.v1';
+export const lyUi = Object.assign({ collapsed: false }, (() => { try { return JSON.parse(localStorage.getItem(LY_KEY) || '{}'); } catch { return {}; } })());
+const saveLy = () => { try { localStorage.setItem(LY_KEY, JSON.stringify(lyUi)); } catch { /* private mode */ } };
+/** Fold the layers column away to the right (a slim strip stays to bring it back). */
+export function setLayersCollapsed(v) {
+  lyUi.collapsed = v; saveLy();
+  document.getElementById('editor')?.classList.toggle('ly-collapsed', v);
+  E?.requestDraw();
+}
+
 export function buildLayersPanel(el) {
   panelRoot = el;
-  const head = h('div.ly-head', h('b.grow', 'Layers'),
+  const head = h('div.ly-head',
+    h('button.icon-btn.sm.ly-fold', { title: 'Fold the layers away to the right', on: { click: () => setLayersCollapsed(true) } }, '⇥'),
+    h('b.grow', 'Layers'),
     h('button.icon-btn.sm', { title: 'New layer (Ctrl+Shift+N)', on: { click: () => layerCmd.new() } }, '＋'),
+    h('button.icon-btn.sm', { title: 'New group from the selected layer (Ctrl+G)', on: { click: () => layerCmd.groupNew() } }, '📁'),
     h('button.icon-btn.sm', { title: 'Duplicate (Ctrl+J)', on: { click: () => layerCmd.duplicate() } }, '⧉'),
     h('button.icon-btn.sm', { title: 'Move up', on: { click: () => layerCmd.move(1) } }, '▲'),
     h('button.icon-btn.sm', { title: 'Move down', on: { click: () => layerCmd.move(-1) } }, '▼'),
@@ -331,12 +437,16 @@ export function buildLayersPanel(el) {
       { label: '🎭 Layer → inpaint mask', fn: () => maskOp('fromLayer') },
       { label: '💾 Save layer as stamp', fn: () => layerCmd.toStamp() },
       { sep: true },
+      { label: '📤 Take layer out of its group', fn: () => { const L = E.active(); if (L?.group) E.layersChange('Remove from group', () => { delete L.group; }); }, disabled: !E.active()?.group },
+      { sep: true },
       { label: '⤓ Merge visible', fn: () => layerCmd.mergeVisible() },
       { label: '▭ Flatten image', fn: () => layerCmd.flatten() },
     ]) } }, '⋯'));
   propsEl = h('div.ly-props');
   listEl = h('div.ly-list');
-  el.append(head, propsEl, listEl);
+  const strip = h('button.ly-strip', { title: 'Show the layers', on: { click: () => setLayersCollapsed(false) } }, h('span', '⇤'), h('span.ly-strip-t', 'Layers'));
+  el.append(strip, head, propsEl, listEl);
+  setLayersCollapsed(lyUi.collapsed);
   E.on('layers', renderLayers);
   E.on('active', renderLayers);
   E.on('layersProps', () => renderList());
@@ -348,6 +458,15 @@ function renderProps() {
   if (!propsEl || !E.doc) return;
   const L = E.active();
   clear(propsEl);
+  const g = E.group(E.doc.activeGroup);
+  if (g) {
+    // a group is selected: its own opacity / mode, applied to the group as one picture
+    propsEl.append(
+      slider('Opacity', 0, 1, 0.01, g.opacity ?? 1, (v) => { E.coalesceStart('Group opacity'); g.opacity = v; E.coalesce(); }),
+      h('div.row', select(BLENDS, g.blend || 'source-over', (v) => E.layersChange('Group mode', () => { g.blend = v; }), '.field.grow'),
+        h('span.chip', g.kind === 'inpaint' ? '🎭 Inpaint results' : '📁 Group')));
+    return;
+  }
   if (!L) return;
   const op = slider('Opacity', 0, 1, 0.01, L.opacity, (v) => { E.coalesceStart('Layer opacity'); L.opacity = v; E.coalesce(); });
   propsEl.append(op,
@@ -361,54 +480,126 @@ function renderList() {
   if (!listEl || !E.doc) return;
   clear(listEl);
   const layers = [...E.doc.layers].reverse();
+  const shown = new Set();
   for (const L of layers) {
-    let th = thumbs.get(L.id);
-    if (!th || th.canvasRef !== L.canvas || th.corners !== JSON.stringify(L.corners) || th.tf !== `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}`) {
-      th = { c: thumbFor(L), canvasRef: L.canvas, corners: JSON.stringify(L.corners), tf: `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}` };
-      thumbs.set(L.id, th);
-    }
-    const name = h('span.ly-name', L.name);
-    const row = h('div.ly-row' + (L.id === E.doc.activeId ? '.on' : '') + (L.visible ? '' : '.off'), { draggable: true, dataset: { id: L.id } },
-      h('button.ly-eye', { title: L.visible ? 'Hide' : 'Show', on: { click: (e) => { e.stopPropagation(); E.layersChange(L.visible ? 'Hide layer' : 'Show layer', () => { L.visible = !L.visible; }); } } }, L.visible ? '👁' : '◌'),
-      h('span.ly-thumb', th.c),
-      h('div.ly-meta', name, h('span.ly-sub',
-        L.kind === 'object' ? (SUB_NAME[subOf(L)] || 'Object') + (L.corners ? ' · perspective' : '') : 'Pixels',
-        L.opacity < 1 ? ` · ${Math.round(L.opacity * 100)}%` : '',
-        L.blend && L.blend !== 'source-over' ? ` · ${BLENDS.find((b) => b[0] === L.blend)?.[1] || L.blend}` : '')),
-      L.lockAlpha ? h('span.ly-badge', { title: 'Alpha locked' }, '🔒') : null,
-      L.kind === 'object' ? h('span.ly-badge', { title: 'Transformable object' }, SUB_ICON[subOf(L)] || '🖼') : null);
-    row.addEventListener('click', () => E.setActive(L.id));
-    name.addEventListener('dblclick', async (e) => { e.stopPropagation(); const n = await promptDialog('Rename layer', L.name); if (n) E.layersChange('Rename layer', () => { L.name = n.slice(0, 40); }); });
-    row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-layer', L.id); row.classList.add('dragging'); });
-    row.addEventListener('dragend', () => row.classList.remove('dragging'));
-    row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-layer')) { e.preventDefault(); const r = row.getBoundingClientRect(); row.classList.toggle('drop-above', e.clientY < r.top + r.height / 2); row.classList.toggle('drop-below', e.clientY >= r.top + r.height / 2); } });
-    row.addEventListener('dragleave', () => row.classList.remove('drop-above', 'drop-below'));
-    row.addEventListener('drop', (e) => {
-      e.preventDefault();
-      const above = row.classList.contains('drop-above');
-      row.classList.remove('drop-above', 'drop-below');
-      const id = e.dataTransfer.getData('text/x-layer');
-      if (!id || id === L.id) return;
-      E.layersChange('Reorder layers', () => {
-        const a = E.doc.layers, from = a.findIndex((x) => x.id === id);
-        const [m] = a.splice(from, 1);
-        let to = a.findIndex((x) => x.id === L.id);
-        // list is top-first, the stack is bottom-first: "above" in the list = after in the stack
-        a.splice(above ? to + 1 : to, 0, m);
-      });
-    });
-    listEl.append(row);
+    const g = E.groupOf(L);
+    if (g && !shown.has(g.id)) { shown.add(g.id); listEl.append(groupRow(g)); }
+    if (g?.collapsed) continue;
+    listEl.append(layerRow(L, g));
   }
   for (const id of thumbs.keys()) if (!E.doc.layers.some((l) => l.id === id)) thumbs.delete(id);
+}
+
+/** Drop a dragged layer (or group) above / below a row; it joins that row's group. */
+function dropOn(row, e, target) {
+  e.preventDefault();
+  const above = row.classList.contains('drop-above');
+  row.classList.remove('drop-above', 'drop-below', 'drop-in');
+  const id = e.dataTransfer.getData('text/x-layer'), gid = e.dataTransfer.getData('text/x-group');
+  if (gid) {   // a whole group: placed next to the target (never inside another group)
+    if (target.group === gid || target.id === gid) return;
+    E.layersChange('Move group', () => {
+      const mem = E.members(gid), a = E.doc.layers.filter((l) => !mem.includes(l));
+      const ref = target.kind === 'groupHead' ? E.members(target.id) : target.group ? E.members(target.group) : [target];
+      const k = above ? a.indexOf(ref[ref.length - 1]) + 1 : a.indexOf(ref[0]);
+      a.splice(k, 0, ...mem);
+      E.doc.layers = a;
+    });
+    return;
+  }
+  if (!id || id === target.id) return;
+  E.layersChange('Reorder layers', () => {
+    const a = E.doc.layers, from = a.findIndex((x) => x.id === id);
+    const [m] = a.splice(from, 1);
+    if (target.kind === 'groupHead') {   // onto a group header: into the group, on top
+      const mem = E.members(target.id);
+      if (E.group(target.id).kind === 'inpaint') { a.splice(a.indexOf(mem[mem.length - 1]) + 1, 0, m); delete m.group; return; }
+      m.group = target.id;
+      a.splice(a.indexOf(mem[mem.length - 1]) + 1, 0, m);
+      return;
+    }
+    const to = a.findIndex((x) => x.id === target.id);
+    // list is top-first, the stack is bottom-first: "above" in the list = after in the stack
+    a.splice(above ? to + 1 : to, 0, m);
+    if (target.group && E.group(target.group)?.kind !== 'inpaint') m.group = target.group;
+    else delete m.group;
+  });
+}
+function dragTarget(row) {
+  row.addEventListener('dragover', (e) => {
+    const t = e.dataTransfer.types;
+    if (!t.includes('text/x-layer') && !t.includes('text/x-group')) return;
+    e.preventDefault();
+    const r = row.getBoundingClientRect();
+    row.classList.toggle('drop-above', e.clientY < r.top + r.height / 2);
+    row.classList.toggle('drop-below', e.clientY >= r.top + r.height / 2);
+  });
+  row.addEventListener('dragleave', () => row.classList.remove('drop-above', 'drop-below'));
+}
+
+function groupRow(g) {
+  const mem = E.members(g.id);
+  const inp = g.kind === 'inpaint';
+  const name = h('span.ly-name', g.name);
+  const row = h('div.ly-group' + (inp ? '.inpaint' : '') + (E.doc.activeGroup === g.id ? '.on' : '') + (g.visible === false ? '.off' : ''), { draggable: true, dataset: { gid: g.id } },
+    h('button.ly-chev', { title: g.collapsed ? 'Unfold' : 'Fold', on: { click: (e) => { e.stopPropagation(); g.collapsed = !g.collapsed; renderList(); } } }, g.collapsed ? '▸' : '▾'),
+    h('button.ly-eye', { title: g.visible === false ? 'Show group' : 'Hide group', on: { click: (e) => { e.stopPropagation(); E.layersChange(g.visible === false ? 'Show group' : 'Hide group', () => { g.visible = g.visible === false; }); } } }, g.visible === false ? '◌' : '👁'),
+    h('span.ly-gicon', inp ? '🎭' : '📁'),
+    h('div.ly-meta', name, h('span.ly-sub', inp ? `${mem.length} result${mem.length === 1 ? '' : 's'} · ${mem.filter((l) => l.visible).length} shown` : `${mem.length} layer${mem.length === 1 ? '' : 's'}${(g.opacity ?? 1) < 1 ? ` · ${Math.round(g.opacity * 100)}%` : ''}`)),
+    inp ? h('button.btn.small.ly-merge', { title: 'Merge the visible results into the layer below the group, then remove the group', on: { click: (e) => { e.stopPropagation(); layerCmd.inpaintMerge(g.id); } } }, '⤓ Merge') : null,
+    h('button.icon-btn.sm', { title: 'Group menu', on: { click: (e) => { e.stopPropagation(); popupMenu(e.currentTarget, [
+      { label: '✎ Rename', fn: async () => { const n = await promptDialog('Rename group', g.name); if (n) E.layersChange('Rename group', () => { g.name = n.slice(0, 40); }); } },
+      { label: '▲ Move group up', fn: () => layerCmd.groupMove(g.id, 1) },
+      { label: '▼ Move group down', fn: () => layerCmd.groupMove(g.id, -1) },
+      { sep: true },
+      inp ? { label: '⤓ Merge visible results down', fn: () => layerCmd.inpaintMerge(g.id) } : { label: '⤓ Merge group into one layer', fn: () => layerCmd.groupMerge(g.id) },
+      { label: '📂 Ungroup (keep the layers)', fn: () => layerCmd.ungroup(g.id) },
+      { label: '🗑 Delete group and its layers', fn: () => layerCmd.groupDelete(g.id) },
+    ]); } } }, '⋯'));
+  row.addEventListener('click', () => { flushPanel(); E.doc.activeGroup = g.id; renderLayers(); E.refreshPanel(); });
+  name.addEventListener('dblclick', async (e) => { e.stopPropagation(); const n = await promptDialog('Rename group', g.name); if (n) E.layersChange('Rename group', () => { g.name = n.slice(0, 40); }); });
+  row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-group', g.id); row.classList.add('dragging'); });
+  row.addEventListener('dragend', () => row.classList.remove('dragging'));
+  dragTarget(row);
+  row.addEventListener('drop', (e) => dropOn(row, e, { kind: 'groupHead', id: g.id }));
+  return row;
+}
+const flushPanel = () => E.flushCoalesce?.();
+
+function layerRow(L, g) {
+  const mini = g?.kind === 'inpaint';   // inpaint results are temporary: half-height rows
+  let th = thumbs.get(L.id);
+  if (!th || th.mini !== mini || th.canvasRef !== L.canvas || th.corners !== JSON.stringify(L.corners) || th.tf !== `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}`) {
+    th = { c: thumbFor(L, mini ? 26 : 40), mini, canvasRef: L.canvas, corners: JSON.stringify(L.corners), tf: `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}` };
+    thumbs.set(L.id, th);
+  }
+  const name = h('span.ly-name', L.name);
+  const row = h('div.ly-row' + (g ? '.in-group' : '') + (mini ? '.mini' : '') + (L.id === E.doc.activeId && !E.doc.activeGroup ? '.on' : '') + (L.visible ? '' : '.off'), { draggable: true, dataset: { id: L.id } },
+    h('button.ly-eye', { title: L.visible ? 'Hide' : 'Show', on: { click: (e) => { e.stopPropagation(); E.layersChange(L.visible ? 'Hide layer' : 'Show layer', () => { L.visible = !L.visible; }); } } }, L.visible ? '👁' : '◌'),
+    h('span.ly-thumb', th.c),
+    h('div.ly-meta', name, mini ? null : h('span.ly-sub',
+      L.kind === 'object' ? (SUB_NAME[subOf(L)] || 'Object') + (L.corners ? ' · perspective' : '') : 'Pixels',
+      L.opacity < 1 ? ` · ${Math.round(L.opacity * 100)}%` : '',
+      L.blend && L.blend !== 'source-over' ? ` · ${BLENDS.find((b) => b[0] === L.blend)?.[1] || L.blend}` : '')),
+    L.lockAlpha ? h('span.ly-badge', { title: 'Alpha locked' }, '🔒') : null,
+    L.kind === 'object' ? h('span.ly-badge', { title: 'Transformable object' }, SUB_ICON[subOf(L)] || '🖼') : null);
+  row.addEventListener('click', () => E.setActive(L.id));
+  name.addEventListener('dblclick', async (e) => { e.stopPropagation(); const n = await promptDialog('Rename layer', L.name); if (n) E.layersChange('Rename layer', () => { L.name = n.slice(0, 40); }); });
+  row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-layer', L.id); row.classList.add('dragging'); });
+  row.addEventListener('dragend', () => row.classList.remove('dragging'));
+  dragTarget(row);
+  row.addEventListener('drop', (e) => dropOn(row, e, L));
+  return row;
 }
 function refreshThumbs() {
   if (!listEl || !E.doc) return;
   for (const row of listEl.querySelectorAll('.ly-row')) {
     const L = E.layer(row.dataset.id);
     if (!L) continue;
-    const c = thumbFor(L);
+    const mini = row.classList.contains('mini');
+    const c = thumbFor(L, mini ? 26 : 40);
     const slot = row.querySelector('.ly-thumb');
     slot.replaceChildren(c);
-    thumbs.set(L.id, { c, canvasRef: L.canvas, corners: JSON.stringify(L.corners), tf: `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}` });
+    thumbs.set(L.id, { c, mini, canvasRef: L.canvas, corners: JSON.stringify(L.corners), tf: `${L.cx},${L.cy},${L.sx},${L.sy},${L.rot}` });
   }
 }

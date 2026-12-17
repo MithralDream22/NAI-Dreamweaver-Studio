@@ -4,7 +4,7 @@
 
 import { h, toast, clamp, makeCanvas, hexToRgb, rgbToHex, lsGet, lsSet, debounce } from '../util.js';
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
-import { captureRect, clampRect } from './editor.js';
+import { captureRect, clampRect, putRect, drawOutline, outlineCursor } from './editor.js';
 import { blocksView, drawBlockCursor } from './mask.js';
 
 const DEFAULT_PRESETS = {
@@ -124,7 +124,7 @@ function beginStroke(pos, pressure, eraseByPen) {
   const p = preset();
   const smudge = p.kind === 'smudge';
   const layer = E.rasterTarget();
-  if (!layer.visible) { toast('The active layer is hidden.', { ms: 1800 }); return; }
+  if (!E.isVisible(layer)) { toast(layer.visible ? 'The active layer’s group is hidden.' : 'The active layer is hidden.', { ms: 1800 }); return; }
   const c = getStrokeCanvas();
   stroke = {
     layer, canvas: c, ctx: c.getContext('2d'), bounds: {}, smooth: { ...pos }, dist: 0, preset: p, eraseByPen, smudge,
@@ -204,7 +204,7 @@ function endStroke() {
     wx.globalCompositeOperation = 'source-in'; wx.fillStyle = '#fff'; wx.fillRect(0, 0, r.w, r.h);
     E.doc.mask.getContext('2d').drawImage(white, r.x, r.y);
     const aImg = captureRect(L.canvas, r.x, r.y, r.w, r.h), aMask = captureRect(E.doc.mask, r.x, r.y, r.w, r.h);
-    const put = (cv, c) => { const x = cv.getContext('2d'); x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(c, r.x, r.y); x.restore(); };
+    const put = (cv, c) => putRect(cv, c, r.x, r.y);
     const lid = L.id;
     E.pushCustom(() => { const l = E.layer(lid); if (l) put(l.canvas, bImg); put(E.doc.mask, bMask); E.changed(); E.maskChanged(); },
       () => { const l = E.layer(lid); if (l) put(l.canvas, aImg); put(E.doc.mask, aMask); E.changed(); E.maskChanged(); }, 'Paint + mask');
@@ -282,7 +282,7 @@ function floodFill(pt) {
 
 let previewCv = null;
 export const brushTool = {
-  id: 'brush', icon: '🖌️', label: 'Brush', short: 'Brush', key: 'B', cursor: 'none', allowMouse: false,
+  id: 'brush', icon: '🖌️', label: 'Brush', short: 'Brush', key: 'B', cursor: () => { const p = preset(); return p.kind === 'fill' || p.kind === 'picker' || E.keys.alt || (brushState.autoMask && blocksView()) ? 'crosshair' : outlineCursor(p.size); }, allowMouse: false,
   help: 'Paints on the active layer. Pen pressure, pen eraser end, Shift+click for straight lines, Alt to pick a colour, [ ] size, 1–7 presets, E eraser, G fill, I eyedropper, X swap colours, D reset colours.',
   init(e) { E = e; },
   onDown(pos, ev, pressure) {
@@ -330,12 +330,7 @@ export const brushTool = {
       ctx.strokeStyle = '#000'; ctx.lineWidth = 3; cross(ctx, cx, cy); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; cross(ctx, cx, cy);
     } else if (brushState.autoMask && blocksView()) {
       drawBlockCursor(ctx, E, hover.x, hover.y, p.size, '#fff');   // "Also mask": show the blocks it will mask
-    } else {
-      const rad = Math.max(1.5, (p.size * E.view.zoom) / 2);
-      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2.5; ctx.stroke();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
-    }
+    } else drawOutline(ctx, hover.x, hover.y, p.size);
     ctx.restore();
   },
   statusText() { const L = E.active(); return (L?.lockAlpha ? '🔒 alpha locked · ' : '') + (brushState.autoMask ? 'painting + masking' : preset().name); },
