@@ -7,6 +7,7 @@ import { restoreChunks } from './ui/chunks.js';
 import * as gen from './generate.js';
 import { toast, isTyping, clamp } from './util.js';
 import { initTooltips } from './tooltips.js';
+import * as hotkeys from './hotkeys.js';
 
 applyTheme();
 initTooltips();
@@ -34,11 +35,13 @@ rz.addEventListener('pointerdown', (e) => {
 });
 
 // global shortcuts
+// Generate (Ctrl+Enter by default, rebindable): in the canvas the editor handles it first
+hotkeys.on('generate', () => events.emit('generate'));
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) {   // the sidebar routes it to the canvas while that is open
-    e.preventDefault();
-    events.emit('generate');
-  }
+  if (e.defaultPrevented) return;   // the canvas editor (capture phase) handled it
+  // in a prompt box only Ctrl/Alt combinations count (plain keys are typing)
+  if (isTyping() && !(e.ctrlKey || e.metaKey || e.altKey)) return;
+  hotkeys.dispatch(e, ['global']);
 });
 
 // subscription / Anlas

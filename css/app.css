@@ -580,3 +580,52 @@ button.node-ic:hover { background: var(--soft); }
 /* app tooltips (placed beside the control, never on it) */
 .app-tip { position: fixed; z-index: 300; max-width: min(380px, 90vw); padding: 6px 10px; border-radius: 8px; background: var(--bar); color: var(--text); border: 1px solid var(--line); box-shadow: var(--shadow); font-size: 12.5px; line-height: 1.4; pointer-events: none; opacity: 0; transition: opacity .12s; white-space: pre-line; }
 .app-tip.on { opacity: 1; }
+
+/* ---------------------------------------------------------------- hotkey editor */
+.hk { gap: 10px; }
+.hk-list { display: flex; flex-direction: column; gap: 2px; }
+.hk-group { margin: 10px 0 4px; font-weight: 600; color: var(--accent); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.hk-row { display: grid; grid-template-columns: minmax(160px, 1fr) 2fr 28px; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; }
+.hk-row:hover { background: var(--field); }
+.hk-row.custom .hk-label { color: var(--accent); }
+.hk-keys { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hk-chipwrap { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
+.hk-chip, .hk-add { font: 12px var(--mono); padding: 3px 8px; background: none; border: 0; color: inherit; cursor: pointer; border-radius: 6px; }
+.hk-add { border: 1px dashed var(--line); color: var(--muted); }
+.hk-chip:hover, .hk-add:hover { color: var(--accent); }
+.hk-chip.rec, .hk-add.rec, .btn.rec { outline: 2px solid var(--accent); animation: hk-pulse 1s infinite; }
+@keyframes hk-pulse { 50% { outline-color: transparent; } }
+.hk-x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 6px 0 0; font-size: 14px; }
+.hk-x:hover { color: var(--danger, #f66); }
+.invisible { visibility: hidden; }
+
+.micro-wrap { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.micro { position: relative; width: 240px; height: 420px; margin: 0 150px; flex: none; }
+.micro-body { position: absolute; inset: 14px 18px; border-radius: 26px; background: linear-gradient(160deg, #3a3f4b, #23262e); box-shadow: 0 6px 18px #0008, inset 0 1px 0 #fff2; }
+.micro-dpad { position: absolute; width: 96px; height: 96px; transform: translate(-50%, -50%); left: 125px; top: 325px;
+  background: linear-gradient(#15171c, #15171c) center / 30px 92px no-repeat, linear-gradient(#15171c, #15171c) center / 92px 30px no-repeat; }
+.micro-logo { position: absolute; left: 50%; top: 210px; transform: translate(-50%, -50%) rotate(-90deg); color: #fff5; font: 700 13px var(--sans, sans-serif); letter-spacing: .1em; }
+.mb { position: absolute; transform: translate(-50%, -50%); border: 2px solid transparent; color: #ddd; font: 600 11px var(--sans, sans-serif); cursor: pointer; padding: 0; }
+.mb.face { width: 34px; height: 34px; border-radius: 50%; background: #15171c; }
+.mb.dpad { width: 30px; height: 30px; border-radius: 4px; background: transparent; }
+.mb.small { width: 22px; height: 22px; border-radius: 50%; background: #15171c; font-size: 0; }
+.mb.shoulder { width: 20px; height: 58px; border-radius: 8px; background: #2c3039; font-size: 10px; writing-mode: vertical-rl; transform: translate(-50%, -50%) rotate(180deg); }
+.mb.set { border-color: var(--accent); }
+.mb.on { border-color: #fff; box-shadow: 0 0 0 3px var(--accent); }
+.mb:hover { filter: brightness(1.5); }
+.mb-tag { position: absolute; width: 128px; transform: translateY(-50%); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 1.25; padding: 2px 6px; border-radius: 5px; background: var(--panel, #222); border: 1px solid var(--accent); }
+.mb-tag.l { left: -146px; text-align: right; }
+.mb-tag.r { left: 258px; }
+.mb-tag.on { box-shadow: 0 0 0 2px var(--accent); }
+.mb-tag b { display: block; font: 10px var(--mono); color: var(--accent); }
+.mb-tag.todo { border-style: dashed; }
+.micro-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.micro-lines polyline { fill: none; stroke: var(--accent); stroke-width: 1; opacity: .55; }
+.micro-side { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 8px; }
+.micro-side h3 { margin: 0; }
+.micro-key { gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+kbd.big { font-size: 15px; padding: 2px 8px; }
+.micro-table table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.micro-table th, .micro-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.micro-table tbody tr { cursor: pointer; }
+.micro-table tbody tr:hover { background: var(--field); }

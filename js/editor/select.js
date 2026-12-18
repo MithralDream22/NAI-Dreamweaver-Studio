@@ -417,6 +417,11 @@ export const selectTool = {
     if (ops.length) { ops.pop(); if (ops.length) replay(); else clearSelection(); return true; }
     return false;
   },
+  /** sizeDown / sizeUp hotkeys: the selection brush size */
+  hotkey(id) {
+    if (cfg.shape !== 'brush' && cfg.shape !== 'erase') return false;
+    cfg.brush = clamp(cfg.brush + (id === 'sizeUp' ? 4 : -4), 2, 400); saveCfg(); E.requestDraw();
+  },
   onKey(e) {
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (poly && (e.key === 'Enter')) { closePoly(); return true; }
@@ -431,9 +436,6 @@ export const selectTool = {
     if (!mod && e.key === 'Enter' && hasSelection()) { toLayer(true); return true; }
     if (!mod && (e.key === 'Delete' || e.key === 'Backspace') && hasSelection()) { fillSelection('image', true); return true; }
     if (!mod && e.key === 'Escape' && hasSelection()) { clearSelection(); return true; }
-    if (cfg.shape === 'brush' || cfg.shape === 'erase') {
-      if (e.key === '[' || e.key === ']') { cfg.brush = clamp(cfg.brush + (e.key === ']' ? 4 : -4), 2, 400); saveCfg(); E.requestDraw(); return true; }
-    }
     return false;
   },
   drawOverlay(ctx) {

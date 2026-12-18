@@ -4,6 +4,7 @@ import { h, clear, modal, toast, confirmDialog, downloadBlob, pickFiles, lsGet }
 import { state, setSettings, events, saveAll } from '../state.js';
 import { THEMES, activeTheme, pickTheme, drawBackdrop, applyTheme } from '../themes.js';
 import { switchEl, slider, seg } from './widgets.js';
+import { openHotkeys } from './hotkeysEditor.js';
 import { refreshEditors } from './promptEditor.js';
 import * as gen from '../generate.js';
 import * as db from '../db.js';
@@ -86,6 +87,11 @@ export function openSettings() {
       h('div.row.wrap', h('span.grow', 'Touch on the canvas'), seg([['auto', 'Auto'], ['pan', 'Fingers pan'], ['paint', 'Fingers paint']], s.touchMode || (s.penOnly ? 'pan' : 'auto'), (v) => setSettings({ touchMode: v }))),
       h('p.small.muted', 'Mouse and stylus always use the tool and never get in each other’s way: a stroke ignores other devices until it ends, so you can switch between them at any time. Auto: fingers paint until a stylus is used, then they pan and pinch-zoom. The canvas top bar has the same switch.'),
       switchEl('Mouse wheel zooms', s.wheelZoom, (v) => setSettings({ wheelZoom: v }))),
+    sec('Hotkeys',
+      h('p.small.muted', 'Every keyboard shortcut can be changed. The 8BitDo Micro view plans the controller as a sideways remote (keyboard mode) and can learn the keys its buttons send.'),
+      h('div.row.wrap',
+        h('button.btn', { on: { click: () => openHotkeys('list') } }, '⌨️ Edit hotkeys…'),
+        h('button.btn', { on: { click: () => openHotkeys('remote') } }, '🎮 8BitDo Micro remote…'))),
     sec('Downloads', downloadsSection()),
     sec('History',
       slider('Keep up to', 100, 5000, 100, s.historyLimit, (v) => setSettings({ historyLimit: v }), { title: 'Older images are removed (favourites are kept)' }),

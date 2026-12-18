@@ -201,11 +201,27 @@ Fit an image into one of NovelAI's sizes — by default the free **832×1216**, 
 
 ## Shortcuts
 
+All canvas and generate shortcuts can be changed in **Settings → Hotkeys** (click a key to change it, ＋ to add another, ↺ for the default). The defaults:
+
 | Where | Keys |
 |---|---|
 | Anywhere | **Ctrl+Enter** generate · ← / → browse history |
 | Prompt | **Ctrl+B** weight selection · hover + **wheel** change strength · **Ctrl+↑/↓** · **Ctrl+Shift+B** unweight · **Ctrl+Space** autocomplete · Tab / Enter accept |
-| Canvas | **Ctrl+S** save project · **Ctrl+Shift+S** save as · **Ctrl+O** open · **Ctrl+Shift+E** export · **B** brush · **O** speech bubble · **A** generation area (mask tool) · **Q** mask tool (again: back) · **X** mask pen ⇄ eraser · **H** show / hide mask · **M W V T U S K** select, wand, move, text, shapes, stamps, FX · **Ctrl+G** new group · **P** perspective · **Ctrl+T** free transform · **Ctrl+J** duplicate / copy to layer · **Ctrl+E** merge down · **Ctrl+Shift+N** new layer · Ctrl+Z / Ctrl+Y · Ctrl+Enter generate · Space+drag pan · Shift+F fit |
+| Canvas | **Ctrl+Z / Ctrl+Y** undo / redo · **Space** (hold) pan · **+ / −** zoom · **Shift+F** fit · **Tab** sidebar prompt ⇄ tool options · **Ctrl+S** save project · **Ctrl+Shift+S** save as · **Ctrl+O** open · **Ctrl+Shift+E** export · **H** show / hide mask |
+| Tools | **B** brush (again: last brush) · **G** fill · **Q** mask (again: back) · **A** generation area · **M W V T O U S K** select, wand, move, text, bubble, shapes, stamps, FX |
+| Brush & mask | **I** (hold) quick eyedropper · **X** swap foreground / background (mask: pen ⇄ eraser) · **E** brush ⇄ eraser · **[ ]** or **, .** size · **D** black / white · **1–7** brush presets · **1–6** mask sizes · **Shift+I** invert mask · **Delete** clear mask |
+| Layers | **Ctrl+Shift+N** new layer · **Ctrl+J** duplicate · **Ctrl+G** new group · **Ctrl+E** merge down · **Ctrl+T** free transform · **P** perspective (move tool) |
+
+Shortcuts follow your keyboard layout (Ctrl+Z is Z wherever your layout has it). Keys whose character the layout changes still work by their position when no other shortcut uses that character: on a German keyboard **[** works as **Ü**, while **]** gives **+**, which zooms — so **, .** are there for the brush size as well.
+
+### A controller as a remote (8BitDo Micro)
+
+**Settings → Hotkeys → 🎮 8BitDo Micro remote** shows the controller held sideways in the off hand (turned 90° counter-clockwise: shoulder buttons on the left edge, D-pad at the bottom). Click a button, pick its action, and either
+
+- program the shown key into that button with **8BitDo Ultimate Software** (keyboard mode, switch on **K**), or
+- press **🎮 Learn from the controller** and then the button: the key it sends becomes an extra hotkey for that action.
+
+**✨ Suggested layout** starts with the most used keys: X undo, B redo, A swap colours, Y brush ⇄ eraser, D-pad zoom and brush size, R quick eyedropper, L pan, L2 fit, R2 mask, + generate. In keyboard mode the controller is just a keyboard, so it works the same through Weylus from a tablet. Home also switches the controller on and off, so it is better left free.
 
 ## Where your data is stored
 

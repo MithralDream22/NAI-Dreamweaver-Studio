@@ -12,9 +12,9 @@ import { modelByKey } from '../api/models.js';
 import * as gen from '../generate.js';
 import { seg } from '../ui/widgets.js';
 
-import { brushTool } from './brush.js';
+import { brushTool, brushKeys } from './brush.js';
 import { buildColorBox, autoColorTarget } from './colorBox.js';
-import { maskTool, maskDisplay, maskOp } from './mask.js';
+import { maskTool, maskDisplay, maskOp, maskKeys } from './mask.js';
 import { areaTool, drawAreaOverlay, areaOf, currentPlan } from './area.js';
 import { selectTool, pasteFromClipboard } from './select.js';
 import { moveTool, buildLayersPanel } from './layers.js';
@@ -27,6 +27,7 @@ import { openExtend } from './extend.js';
 import { drawPerspectiveWarp } from './transform.js';
 import { buildCanvasCard } from './promptPanel.js';
 import { sidebarCanvas } from '../ui/sidebar.js';
+import * as hotkeys from '../hotkeys.js';
 import { projectBytes, openProjectBytes, openExportDialog } from './project.js';
 
 const MAX_UNDO = 40;
@@ -702,38 +703,54 @@ function onWheel(e) {
   else { E.view.panX -= e.deltaX; E.view.panY -= e.deltaY; E.requestDraw(); }
 }
 
-const TOOL_KEYS = { o: 'bubble', b: 'brush', m: 'select', w: 'select', v: 'move', t: 'text', u: 'shapes', k: 'fx', s: 'stamps', g: 'brush' };
+// Keys go through the rebindable hotkeys (Settings → Hotkeys); only a tool's own fixed keys (arrows,
+// Enter, Delete in a selection, …) are handled by the tool itself.
+/** The tool's current hotkey text (Settings → Hotkeys), or '' */
+function toolKeyText(t) { const k = hotkeys.actionById('tool.' + t.id) && hotkeys.keysOf('tool.' + t.id)[0]; return k ? hotkeys.label(k) : ''; }
+const keyScopes = () => [`tool:${E.tool?.id}`, 'canvas', 'global'];
 function onKey(e) {
   if (!root || root.hidden) return;
   E.keys.shift = e.shiftKey; E.keys.alt = e.altKey; E.keys.ctrl = e.ctrlKey || e.metaKey;
-  if (e.type === 'keyup') { if (e.code === 'Space') { spaceHeld = false; syncCursor(); } E.tool?.onKeyUp?.(e); return; }
+  if (e.type === 'keyup') { hotkeys.keyUp(e); E.tool?.onKeyUp?.(e); return; }
   if (isTyping() || document.querySelector('.modal-wrap, .popup-menu')) return;
-  if (e.code === 'Space') { spaceHeld = true; syncCursor(); e.preventDefault(); return; }
-  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
-  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? E.redo() : E.undo(); return; }
-  if (mod && k === 'y') { e.preventDefault(); E.redo(); return; }
-  if (mod && e.key === 'Enter') { e.preventDefault(); runGenerate(); return; }
-  if (mod && k === 's') { e.preventDefault(); saveProject(e.shiftKey); return; }
-  if (mod && e.shiftKey && k === 'e') { e.preventDefault(); openExportDialog(E, E.projectName); return; }
-  if (mod && k === 'o') { e.preventDefault(); openFromDisk(); return; }
+  if (hotkeys.dispatch(e, keyScopes(), { early: true })) return;
   if (E.tool?.onKey?.(e)) { e.preventDefault(); return; }
-  if (mod && k === 'v') { pasteFromClipboard(); e.preventDefault(); return; }
-  if (mod && k === 'j') { e.preventDefault(); E.emit('layerCmd', 'duplicate'); return; }
-  if (mod && k === 'g') { e.preventDefault(); E.emit('layerCmd', 'groupNew'); return; }
-  if (mod && k === 'e') { e.preventDefault(); E.emit('layerCmd', 'mergeDown'); return; }
-  if (mod && e.shiftKey && k === 'n') { e.preventDefault(); E.emit('layerCmd', 'new'); return; }
-  if (mod && k === 't') { e.preventDefault(); setTool('move'); E.emit('layerCmd', 'transform'); return; }
-  if (mod) return;
-  if (e.key === 'Escape') { if (E.charPos) { toggleCharPos(false); return; } if (E.tool?.hidden) { setTool(E.prevTool && !E.tools[E.prevTool]?.hidden ? E.prevTool : 'brush'); return; } }
-  if (k === 'h') { maskDisplay.toggle(); E.refreshPanel(); return; }
-  if (k === 'f' && e.shiftKey) { E.fit(); return; }
-  if (k === 'q') { if (E.tool?.id === 'mask') setTool(E.prevTool && E.prevTool !== 'mask' ? E.prevTool : 'brush'); else setTool('mask'); return; }
-  if (k === 'a') { E.editArea?.(); return; }   // generation area: part of the mask tool
-  const t = TOOL_KEYS[k];
-  if (t && E.tool?.id !== t) setTool(t);
-  if (k === 'w') E.emit('selectShape', 'wand');
-  if (k === 'm') E.emit('selectShape', 'rect');
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { pasteFromClipboard(); e.preventDefault(); return; }
+  if (hotkeys.dispatch(e, keyScopes(), { early: false })) return;
+  if (e.key === 'Escape' && !e.ctrlKey) { if (E.charPos) { toggleCharPos(false); return; } if (E.tool?.hidden) { setTool(E.prevTool && !E.tools[E.prevTool]?.hidden ? E.prevTool : 'brush'); } }
 }
+const toolKey = (id, then) => () => { if (E.tool?.id !== id) setTool(id); then?.(); };
+hotkeys.on('undo', () => E.undo());
+hotkeys.on('redo', () => E.redo());
+// 'generate' is handled in main.js: the sidebar routes it to the canvas while the canvas is open
+hotkeys.on('save', () => saveProject(false));
+hotkeys.on('saveAs', () => saveProject(true));
+hotkeys.on('open', () => openFromDisk());
+hotkeys.on('export', () => openExportDialog(E, E.projectName));
+hotkeys.on('panHold', () => { spaceHeld = true; syncCursor(); }, () => { spaceHeld = false; syncCursor(); });
+hotkeys.on('fit', () => E.fit());
+const zoomCenter = (f) => { const r = viewCv.getBoundingClientRect(); E.zoomAt(r.width / 2, r.height / 2, f); };
+hotkeys.on('zoomIn', () => zoomCenter(1.25));
+hotkeys.on('zoomOut', () => zoomCenter(0.8));
+hotkeys.on('sideTab', () => showSideTab(sidebarCanvas.tab === 'tool' ? 'prompt' : 'tool'));
+hotkeys.on('maskView', () => { maskDisplay.toggle(); E.refreshPanel(); });
+hotkeys.on('tool.brush', () => { if (E.tool?.id === 'brush') brushKeys.preset('last'); else setTool('brush'); });
+hotkeys.on('tool.fill', () => { setTool('brush'); brushKeys.preset('fill'); });
+// shared by brush and mask
+const sizeOrEraser = (b, m, id) => () => { if (E.tool?.id === 'brush') b(); else if (E.tool?.id === 'mask') m(); else if (E.tool?.hotkey) return E.tool.hotkey(id); else return false; };
+hotkeys.on('sizeDown', sizeOrEraser(() => brushKeys.sizeDown(), () => maskKeys.sizeDown(), 'sizeDown'));
+hotkeys.on('sizeUp', sizeOrEraser(() => brushKeys.sizeUp(), () => maskKeys.sizeUp(), 'sizeUp'));
+hotkeys.on('eraser', sizeOrEraser(() => brushKeys.eraser(), () => maskKeys.eraser()));   // a toggle: again → back
+hotkeys.on('tool.mask', () => { if (E.tool?.id === 'mask') setTool(E.prevTool && E.prevTool !== 'mask' ? E.prevTool : 'brush'); else setTool('mask'); });
+hotkeys.on('tool.area', () => { if (E.tool?.id === 'mask') maskKeys.areaToggle(); else E.editArea?.(); });
+hotkeys.on('tool.select', toolKey('select', () => E.emit('selectShape', 'rect')));
+hotkeys.on('tool.wand', toolKey('select', () => E.emit('selectShape', 'wand')));
+for (const t of ['move', 'text', 'bubble', 'shapes', 'stamps', 'fx']) hotkeys.on('tool.' + t, toolKey(t));
+hotkeys.on('layer.new', () => E.emit('layerCmd', 'new'));
+hotkeys.on('layer.duplicate', () => E.emit('layerCmd', 'duplicate'));
+hotkeys.on('layer.group', () => E.emit('layerCmd', 'groupNew'));
+hotkeys.on('layer.mergeDown', () => E.emit('layerCmd', 'mergeDown'));
+hotkeys.on('layer.transform', () => { setTool('move'); E.emit('layerCmd', 'transform'); });
 
 // ------------------------------------------------------------------ character positions (dimmed view)
 
@@ -856,7 +873,7 @@ function renderPanel() {
   const t = E.tool;
   if (!t) return;
   clear(tbHead);
-  tbHead.append(h('span.tb-ic', t.icon), h('b.tb-title', t.label + ' options'), t.key ? h('kbd', t.key) : null, h('span.grow'),
+  tbHead.append(h('span.tb-ic', t.icon), h('b.tb-title', t.label + ' options'), toolKeyText(t) ? h('kbd', toolKeyText(t)) : null, h('span.grow'),
     t.help ? h('button.icon-btn.sm', { title: 'How it works', on: { click: (e) => { e.stopPropagation(); toast(t.help, { ms: 10000 }); } } }, '?') : null);
   const sc = toolPanel.parentElement, keep = sc?.scrollTop || 0;
   inPanel = true; renderQuick(); inPanel = false;
@@ -917,7 +934,7 @@ function build() {
     E.tools[t.id] = t;
     t.init?.(E);
     if (t.hidden) continue;
-    ribbonEl.append(h('button.rb-tool', { dataset: { tool: t.id }, title: `${t.label}${t.key ? ' (' + t.key + ')' : ''}`, on: { click: () => setTool(t.id) } },
+    ribbonEl.append(h('button.rb-tool', { dataset: { tool: t.id }, title: `${t.label}${toolKeyText(t) ? ' (' + toolKeyText(t) + ')' : ''}`, on: { click: () => setTool(t.id) } },
       h('span.rb-ic', t.icon), h('span.rb-lb', t.short || t.label)));
     if (t.sepAfter) ribbonEl.append(h('span.rb-sep'));
   }
@@ -1206,6 +1223,12 @@ function cycleTouchMode() {
   syncTouchBtn();
   toast(`Touch: ${TOUCH[touchMode()][1]}`, { ms: 3500 });
 }
-events.on('settings', (p) => { if ('touchMode' in p) syncTouchBtn(); });
+events.on('settings', (p) => {
+  if ('touchMode' in p) syncTouchBtn();
+  if ('hotkeys' in p) {   // keys changed in Settings → Hotkeys: refresh the shown key hints
+    ribbonEl?.querySelectorAll('.rb-tool').forEach((b) => { const t = E.tools[b.dataset.tool]; if (t) { const k = toolKeyText(t); b.title = t.label + (k ? ` (${k})` : ''); if (b.dataset.tip != null) b.dataset.tip = b.title; } });
+    if (root && !root.hidden) { E.refreshOptions?.(); E.refreshNode?.(); }
+  }
+});
 
 export { maskOp };

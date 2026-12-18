@@ -9,6 +9,7 @@ import { clampRect, captureRect, drawOutline, outlineCursor } from './editor.js'
 import { hasSelection, selectionCanvas } from './select.js';
 import { areaTool, areaControls, areaOf } from './area.js';
 import { notchedSize } from './sizeSlider.js';
+import * as hotkeys from '../hotkeys.js';
 
 let E = null;
 
@@ -273,7 +274,7 @@ export function drawBlockCursor(ctx, E, x, y, size, color, dashed = false) {
 
 export const maskTool = {
   id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: () => (ts.mode === 'area' ? 'crosshair' : view.blocks ? 'crosshair' : outlineCursor(ts.size)),
-  help: 'Paint the area NovelAI should redraw. X switches pen ⇄ eraser (E eraser, P pen), [ ] size, Shift+click for straight lines, the pen\'s eraser end erases. H shows the mask with other tools; Q goes back to the previous tool.',
+  get help() { const k = hotkeys.keyText; return `Paint the area NovelAI should redraw. ${k('mask.toggle')} or ${k('eraser')} switches pen ⇄ eraser, ${k('sizeDown')} / ${k('sizeUp')} size, Shift+click for straight lines, the pen's eraser end erases. ${k('maskView')} shows the mask with other tools; ${k('tool.mask')} goes back to the previous tool. All keys: Settings → Hotkeys.`; },
   init(e) { E = e; E.editArea = editArea; E.areaEditing = areaEditing; E.on('mask', () => { if (E.tool?.id === 'mask' && !stroke) E.refreshPanel(); }); },
   onDown(pos, ev) {
     if (ts.mode === 'area') { areaTool.onDown(pos, ev); return; }
@@ -334,19 +335,11 @@ export const maskTool = {
     if (view.blocks) { drawBlockCursor(ctx, E, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser'); return; }
     drawOutline(ctx, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser');
   },
-  statusText() { return ts.mode === 'eraser' ? 'mask eraser (X)' : 'mask pen (X)'; },
+  statusText() { return `${ts.mode === 'eraser' ? 'mask eraser' : 'mask pen'} (${hotkeys.keyText('mask.toggle')})`; },
   onKey(e) {
     if (e.ctrlKey || e.metaKey) return false;   // Ctrl shortcuts belong to the editor
-    const k = e.key.toLowerCase();
-    if (k === 'x') { setMode(ts.mode === 'pen' ? 'eraser' : 'pen'); return true; }
-    if (k === 'a') { setMode(ts.mode === 'area' ? 'pen' : 'area'); return true; }
+    // the mask's keys are rebindable hotkeys (registered below); only the area box keys stay here
     if (ts.mode === 'area' && areaTool.onKey(e)) return true;
-    if (/^[1-6]$/.test(k) && !e.shiftKey && !e.altKey) { setSize(MASK_SIZES[+k - 1]); return true; }
-    if (k === 'e') { setMode('eraser'); return true; }
-    if (k === 'p') { setMode('pen'); return true; }
-    if (k === '[' || k === ']') { stepSize(k === ']' ? 1 : -1); return true; }
-    if (k === 'i' && e.shiftKey) { maskOp('invert'); return true; }
-    if (k === 'delete' || k === 'backspace') { maskOp('clear'); return true; }
     return false;
   },
   options(el) {
@@ -363,7 +356,7 @@ export const maskTool = {
   /** Small floating settings at the top left of the canvas. */
   node(el) {
     if (ts.mode === 'area') { el.append(h('span.small', '🎯 Drag the generation area'), h('button.btn.small', { on: { click: () => setMode('pen') } }, '✏️ Back to mask')); return; }
-    el.append(h('button.node-ic', { title: ts.mode === 'eraser' ? 'Eraser — click for the pen (X)' : 'Pen — click for the eraser (X)', on: { click: () => setMode(ts.mode === 'eraser' ? 'pen' : 'eraser') } }, ts.mode === 'eraser' ? '🧽' : '✏️'), sizeSlider());
+    el.append(h('button.node-ic', { title: `${ts.mode === 'eraser' ? 'Eraser — click for the pen' : 'Pen — click for the eraser'} (${hotkeys.keyText('mask.toggle')})`, on: { click: () => setMode(ts.mode === 'eraser' ? 'pen' : 'eraser') } }, ts.mode === 'eraser' ? '🧽' : '✏️'), sizeSlider());
   },
   panel(el) {
     const has = gen.maskHasContent(E.doc.mask);
@@ -386,3 +379,12 @@ export const maskTool = {
       h('p.small.muted', 'Hard pen at 100% — the mask is snapped to NovelAI\'s 8×8 grid anyway. H shows the mask while other tools are active.'));
   },
 };
+
+// ------------------------------------------------------------------ hotkeys (Settings → Hotkeys)
+const onMask = (fn) => () => { if (E?.tool?.id !== 'mask') return false; fn(); };
+hotkeys.on('mask.toggle', onMask(() => setMode(ts.mode === 'pen' ? 'eraser' : 'pen')));
+hotkeys.on('mask.pen', onMask(() => setMode('pen')));
+MASK_SIZES.forEach((v, i) => hotkeys.on(`mask.size${i + 1}`, onMask(() => setSize(v))));
+hotkeys.on('mask.invert', onMask(() => maskOp('invert')));
+hotkeys.on('mask.clear', onMask(() => maskOp('clear')));
+export const maskKeys = { sizeDown: () => stepSize(-1), sizeUp: () => stepSize(1), eraser: () => setMode(ts.mode === 'eraser' ? 'pen' : 'eraser'), areaToggle: () => setMode(ts.mode === 'area' ? 'pen' : 'area'), mode: () => ts.mode };

@@ -5,6 +5,7 @@
 
 import { h, clear, clamp, hexToRgb, rgbToHex, rgbToHsv, hsvToRgb } from '../util.js';
 import { select } from '../ui/widgets.js';
+import * as hotkeys from '../hotkeys.js';
 import { brushState, setFg, saveBrush, swapColors, resetColors, pickerPreset } from './brush.js';
 
 export const PALETTES = {
@@ -154,13 +155,13 @@ export function buildColorBox(E, { open = true, onToggle } = {}) {
   });
   const hexInp = h('input.field.cbx-hexin', { value: cur(), spellcheck: false, title: 'Hex colour' });
   hexInp.addEventListener('change', () => { const v = hexInp.value.trim().replace('#', ''); if (/^[0-9a-f]{6}$/i.test(v) || /^[0-9a-f]{3}$/i.test(v)) apply('#' + (v.length === 3 ? v.replace(/./g, '$&$&') : v).toLowerCase()); else hexInp.value = cur(); });
-  const fgBig = h('button.cbx-big.fg', { title: 'Foreground (paints)' }), bgBig = h('button.cbx-big.bg', { title: 'Background — click to swap (X)', on: { click: swapColors } });
+  const fgBig = h('button.cbx-big.fg', { title: 'Foreground (paints)' }), bgBig = h('button.cbx-big.bg', { title: `Background — click to swap (${hotkeys.keyText('brush.swap')})`, on: { click: swapColors } });
   const recentEl = h('div.cbx-swatches'), palEl = h('div.cbx-swatches');
   const palSel = select(Object.entries(PALETTES).map(([id, [label]]) => [id, label]), brushState.paletteSet || 'custom', (v) => { brushState.paletteSet = v; saveBrush(); renderLists(); }, '.field.small-field');
   const body = h('div.cbx-body',
     h('div.cbx-wheel', wheel.el),
     h('div.row.cbx-row', h('span.cbx-pair.brush-only', fgBig, bgBig), hexInp,
-      h('button.icon-btn.sm.brush-only', { title: 'Swap foreground / background (X)', on: { click: swapColors } }, '⇄'),
+      h('button.icon-btn.sm.brush-only', { title: `Swap foreground / background (${hotkeys.keyText('brush.swap')})`, on: { click: swapColors } }, '⇄'),
       h('button.icon-btn.sm.cbx-bw', { title: 'Black / white (D)', on: { click: () => (target ? apply(cur().toLowerCase() === '#000000' ? '#ffffff' : '#000000') : resetColors()) } }, 'B/W'),
       h('button.icon-btn.sm.brush-only', { title: 'Pick a colour from the image (I, or hold Alt with the brush)', on: { click: () => pickerPreset() } }, '💧')),
     h('div.cbx-label', 'Recent'), recentEl,

@@ -6,6 +6,9 @@ import { h, toast, clamp, makeCanvas, hexToRgb, rgbToHex, lsGet, lsSet, debounce
 import { slider, switchEl, seg, select } from '../ui/widgets.js';
 import { captureRect, clampRect, putRect, drawOutline, outlineCursor } from './editor.js';
 import { notchedSize } from './sizeSlider.js';
+import * as hotkeys from '../hotkeys.js';
+
+let pickHeld = false;   // quick eyedropper key held
 import { blocksView, drawBlockCursor } from './mask.js';
 
 const DEFAULT_PRESETS = {
@@ -283,12 +286,12 @@ function floodFill(pt) {
 
 let previewCv = null;
 export const brushTool = {
-  id: 'brush', icon: '🖌️', label: 'Brush', short: 'Brush', key: 'B', cursor: () => { const p = preset(); return p.kind === 'fill' || p.kind === 'picker' || E.keys.alt || (brushState.autoMask && blocksView()) ? 'crosshair' : outlineCursor(p.size); }, allowMouse: false,
-  help: 'Paints on the active layer. Pen pressure, pen eraser end, Shift+click for straight lines, Alt to pick a colour, [ ] size, 1–7 presets, E eraser, G fill, I eyedropper, X swap colours, D reset colours.',
+  id: 'brush', icon: '🖌️', label: 'Brush', short: 'Brush', key: 'B', cursor: () => { const p = preset(); return p.kind === 'fill' || p.kind === 'picker' || (E.keys.alt || pickHeld) || (brushState.autoMask && blocksView()) ? 'crosshair' : outlineCursor(p.size); }, allowMouse: false,
+  get help() { const k = hotkeys.keyText; return `Paints on the active layer. Pen pressure, pen eraser end, Shift+click for straight lines. Hold Alt or ${k('pickHold')} to pick a colour, ${k('sizeDown')} / ${k('sizeUp')} size, ${k('eraser')} brush ⇄ eraser, ${k('brush.swap')} swap colours, ${k('brush.reset')} reset colours, ${k('tool.fill')} fill. All keys: Settings → Hotkeys.`; },
   init(e) { E = e; },
   onDown(pos, ev, pressure) {
     const p = preset();
-    if (E.keys.alt || p.kind === 'picker') { pickColor(pos); E.refreshPanel(); return; }
+    if ((E.keys.alt || pickHeld) || p.kind === 'picker') { pickColor(pos); E.refreshPanel(); return; }
     if (p.kind === 'fill') { floodFill(pos); return; }
     const byPen = ev.pointerType === 'pen' && (ev.button === 5 || (ev.buttons & 32) !== 0);
     beginStroke(pos, pressure, byPen);
@@ -327,7 +330,7 @@ export const brushTool = {
     const s = E.toScreen(hover.x, hover.y), r = E.viewRect();
     const cx = s.x - r.left, cy = s.y - r.top;
     ctx.save();
-    if (p.kind === 'fill' || p.kind === 'picker' || E.keys.alt) {
+    if (p.kind === 'fill' || p.kind === 'picker' || (E.keys.alt || pickHeld)) {
       ctx.strokeStyle = '#000'; ctx.lineWidth = 3; cross(ctx, cx, cy); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; cross(ctx, cx, cy);
     } else if (brushState.autoMask && blocksView()) {
       drawBlockCursor(ctx, E, hover.x, hover.y, p.size, '#fff');   // "Also mask": show the blocks it will mask
@@ -336,18 +339,8 @@ export const brushTool = {
   },
   statusText() { const L = E.active(); return (L?.lockAlpha ? '🔒 alpha locked · ' : '') + (brushState.autoMask ? 'painting + masking' : preset().name); },
   onKey(e) {
-    if (e.ctrlKey || e.metaKey) return false;   // Ctrl shortcuts belong to the editor
-    const k = e.key;
-    if (/^[1-7]$/.test(k)) { selectPreset(ORDER[+k - 1]); return true; }
-    if (k === '[' || k === ']') { stepSize(k === ']' ? 1 : -1); return true; }
-    const l = k.toLowerCase();
-    if (l === 'x') { swapColors(); return true; }
-    if (l === 'd') { resetColors(); return true; }
-    if (l === 'e') { selectPreset('eraser'); return true; }
-    if (l === 'g') { selectPreset('fill'); return true; }
-    if (l === 'i') { selectPreset('picker'); return true; }
-    if (l === 'b') { selectPreset(brushState.lastBrush); return true; }
-    if (k === 'Alt') { E.requestDraw(); return true; }
+    // the brush's keys (presets, size, colours, eraser…) are rebindable hotkeys, registered below
+    if (e.key === 'Alt') { E.requestDraw(); return true; }
     return false;
   },
   onKeyUp() { E.requestDraw(); },
@@ -356,7 +349,7 @@ export const brushTool = {
   node(el) {
     const p = preset();
     const er = brushState.active === 'eraser';
-    el.append(h('button.node-ic', { title: er ? 'Eraser — click for the brush (E)' : `${p.name} — click for the eraser (E)`, on: { click: toggleEraser } }, p.icon));
+    el.append(h('button.node-ic', { title: er ? `Eraser — click for the brush (${hotkeys.keyText('eraser')})` : `${p.name} — click for the eraser (${hotkeys.keyText('eraser')})`, on: { click: toggleEraser } }, p.icon));
     if (p.size != null) el.append(sizeSlider(p));
   },
   panel(el) { buildPanel(el); },
@@ -435,3 +428,15 @@ export function setBg(hex) { brushState.bg = hex; save(); E?.emit('color'); }
 export function swapColors() { [brushState.fg, brushState.bg] = [brushState.bg, brushState.fg]; save(); E?.emit('color'); }
 export function resetColors() { brushState.fg = '#000000'; brushState.bg = '#ffffff'; save(); E?.emit('color'); }
 export function pickerPreset() { selectPreset('picker'); }
+
+// ------------------------------------------------------------------ hotkeys (Settings → Hotkeys)
+const onBrush = (fn) => () => { if (E?.tool?.id !== 'brush') return false; fn(); };
+ORDER.forEach((id, i) => hotkeys.on(`brush.preset${i + 1}`, onBrush(() => selectPreset(id))));
+hotkeys.on('brush.swap', onBrush(swapColors));
+hotkeys.on('brush.reset', onBrush(resetColors));
+// quick eyedropper: picks while the key is held (like Alt), then the brush is back
+hotkeys.on('pickHold', () => { if (E?.tool?.id !== 'brush') return false; pickHeld = true; E.syncCursor?.(); E.requestDraw(); }, () => { pickHeld = false; E.syncCursor?.(); E.requestDraw(); });
+export const brushKeys = {
+  sizeDown: () => stepSize(-1), sizeUp: () => stepSize(1), eraser: toggleEraser,
+  preset: (id) => selectPreset(id === 'last' ? brushState.lastBrush : id),
+};
