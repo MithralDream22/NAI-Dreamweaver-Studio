@@ -52,6 +52,12 @@ const saveGen = persisted('ndws.gen.v1', gen);
 const saveUi = persisted('ndws.ui.v1', ui);
 const saveChunks = persisted('ndws.chunks.v1', chunks);
 // merge nested defaults that may be missing in older saves
+// one-time repair: Reuse / import used to take Medium effort's fixed 14 steps over as the Steps setting
+if (!gen.stepsFix14) {
+  if (gen.steps === 14) gen.steps = 23;
+  for (const f of Object.values(gen.perFamily || {})) if (f && f.steps === 14) f.steps = 23;
+  gen.stepsFix14 = true;
+}
 settings.enhance = { modelKey: 'v5', effort: 'high', strength: 0.2, noise: 0, scale: 'max', ...settings.enhance };
 gen.i2i = { strength: 0.7, inpaintStrength: 1, noise: 0, colorCorrect: true, restitch: false, focusRes: 'free', focusShape: true, focusCap: false, focusBorderOn: false, focusBorder: 32, ...gen.i2i };
 

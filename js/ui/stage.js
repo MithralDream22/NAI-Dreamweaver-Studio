@@ -221,6 +221,8 @@ export function buildStage(stageEl, historyEl) {
     if (m.qualityId) patch.qualityId = m.qualityId;
     if (all) {
       for (const k of ['steps', 'scale', 'sampler', 'noiseSchedule', 'cfgRescale', 'varietyPlus', 'modelKey', 'effort']) if (m[k] != null) patch[k] = m[k];
+      // Medium effort runs at a fixed 14 steps: never carry that over as the Steps setting
+      if (patch.effort === 'medium' || (m.steps === 14 && !m.effort && /v5|diffusion-5/i.test(String(m.model || '')))) delete patch.steps;
       if (m.width && m.height && current.meta.kind !== 'enhance') { patch.width = m.width; patch.height = m.height; }
       if (m.characters) patch.characters = m.characters.map((c) => ({ ...c }));
       if (m.characters && typeof m.useCoords === 'boolean') patch.useCoords = m.useCoords;   // AI's choice or manual, as it was made

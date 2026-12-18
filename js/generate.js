@@ -568,9 +568,16 @@ export function naiMetaToOurs(c) {
       (m[1] === 'target' ? it.targets : it.sources).push(chars[i].id);
     }
   });
+  // which model / effort made it: NovelAI's "Source" names the model ("NovelAI Diffusion V5 …").
+  // Medium effort always runs at 14 steps, so its 14 must not be taken over as the Steps setting.
+  const src = `${c.request_type || ''} ${c._source || ''}`.toLowerCase();
+  const cur = /curated/.test(src);
+  const modelKey = /v5\b|diffusion-5|v5 /.test(src) ? (cur ? 'v5c' : 'v5') : /v4\.5|4-5/.test(src) ? (cur ? 'v45c' : 'v45') : /v4\b|diffusion-4/.test(src) ? (cur ? 'v4c' : 'v4') : undefined;
+  const medium = /medium/.test(src) || (modelKey === 'v5' && c.steps === 14 && (!c.sampler || c.sampler === 'k_euler_ancestral'));
   return {
     ...stripFur(v4?.base_caption ?? c.prompt ?? ''), uc: v4n?.base_caption ?? c.uc ?? '', quality: false, ucPreset: 'none',
-    seed: c.seed, steps: c.steps, scale: c.scale, sampler: c.sampler, noiseSchedule: c.noise_schedule, cfgRescale: c.cfg_rescale,
+    modelKey, effort: modelKey === 'v5' ? (medium ? 'medium' : 'high') : undefined,
+    seed: c.seed, steps: medium ? undefined : c.steps, scale: c.scale, sampler: c.sampler, noiseSchedule: c.noise_schedule, cfgRescale: c.cfg_rescale,
     width: c.width, height: c.height, characters: chars, useCoords: chars.length ? !!c.v4_prompt?.use_coords : undefined, interactions, model: c.request_type || c._source,
   };
 }
