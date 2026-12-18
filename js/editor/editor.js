@@ -993,6 +993,15 @@ E.generate = runGenerate;
 /** Cut an inpaint result to the mask blocks that were sent (in generation pixels: 8×8 blocks). */
 function clipToChanged(cv, mask, rec) {
   const plan = rec.region?.plan;
+  if (plan && rec.region.quant) {
+    // the exact mask NovelAI got (keep-free border already taken out), back at image size
+    const clip = makeCanvas(E.doc.w, E.doc.h), cx = clip.getContext('2d');
+    cx.imageSmoothingEnabled = false;
+    cx.drawImage(rec.region.quant, 0, 0, plan.gw, plan.gh, plan.rect.x, plan.rect.y, plan.rect.w, plan.rect.h);
+    const x = cv.getContext('2d');
+    x.save(); x.globalCompositeOperation = 'destination-in'; x.drawImage(clip, 0, 0); x.restore();
+    return;
+  }
   const r = plan ? plan.rect : { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
   const gw = plan ? plan.gw : rec.meta?.width || E.doc.w, gh = plan ? plan.gh : rec.meta?.height || E.doc.h;
   // the mask as NovelAI got it: the area scaled to the generation size, quantised to 8×8 blocks

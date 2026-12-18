@@ -9,7 +9,7 @@ import * as nai from './api/nai.js';
 import * as db from './db.js';
 import { readNaiMeta } from './png.js';
 import { resolvePrompts } from './chunkEngine.js';
-import { needsStitch, maskBBox, planRegion, cropForPlan, stitchBack, mapCenter, FREE_PIXELS } from './regions.js';
+import { needsStitch, maskBBox, planRegion, cropForPlan, stitchBack, mapCenter, clearBorder, FREE_PIXELS } from './regions.js';
 import {
   uid, blobToCanvas, canvasToBlob, canvasToBase64, blobToBase64, thumbBlob, makeCanvas, resizeCanvas, toast,
   downloadBlob, bus,
@@ -307,7 +307,10 @@ export function costEstimate(opts = {}) {
 // ------------------------------------------------------------------ partial-image plans
 
 /** Focus area options: resolution ('free' | 'max' | 'native') and the NovelAI-shape lock. */
-export const focusOpts = () => ({ res: state.gen.i2i.focusRes || 'free', lock: state.gen.i2i.focusShape !== false });
+export const focusOpts = () => {
+  const i = state.gen.i2i;
+  return { res: i.focusRes || 'free', lock: i.focusShape !== false, cap: !!i.focusCap, border: i.focusBorderOn ? i.focusBorder || 32 : 0 };
+};
 export const focusMaxPixels = () => (state.gen.i2i.focusRes === 'free' || !state.gen.i2i.focusRes ? FREE_PIXELS : MAX_PIXELS);
 /** Plan for a region request against a source canvas (+ mask). */
 export function regionPlan(req, canvas, mask) {
@@ -368,6 +371,11 @@ export async function generate(opts = {}) {
     if (plan.moved) toast('The Re-Stitcher window was moved so it covers the whole mask.', { ms: 3500 });
     if (plan.fallback) toast('The mask is larger than NovelAI can take at full resolution: only the masked area is shrunk, the rest stays sharp.', { ms: 5000 });
     const cut = cropForPlan(plan, fullCanvas, fullMask);
+    // keep-free border: no inpainting right at the seams, so the result stitches in cleanly
+    if (cut.mask && plan.border) {
+      clearBorder(cut.mask, plan, fullCanvas.width, fullCanvas.height);
+      if (!maskHasContent(cut.mask)) { toast('The whole mask lies in the focus area’s keep-free border — move the box or make the border smaller.', { kind: 'error' }); return null; }
+    }
     srcMask = cut.mask;
     if (cut.mask) quantMask = encodeMaskAlpha(cut.mask, plan.gw, plan.gh);
     opts = { ...opts, canvas: cut.image };
@@ -412,7 +420,7 @@ export async function generate(opts = {}) {
     if (plan) {
       const out = stitchBack(plan, fullCanvas, await blobToCanvas(blob), quantMask);
       blob = await canvasToBlob(out.full);
-      region = { plan, patch: out.patch };
+      region = { plan, patch: out.patch, quant: quantMask };
     }
     const rec = await saveResult(blob, {
       kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: effortForcedHigh(g, action === 'infill') ? 'high' : g.effort, seed,

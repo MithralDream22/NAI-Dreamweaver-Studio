@@ -103,7 +103,33 @@ export function stitchWindowSize(W, H, minW = 0, minH = 0) {
  * Work out what to send. req = {mode: 'focus'|'stitch', rect?}; returns
  * {mode, rect (in image pixels), gw, gh (what NovelAI gets), scale, grown?, moved?, fallback?}.
  */
-export function planRegion(req, W, H, bbox, { res = 'free', lock = false } = {}) {
+/** Biggest box at NovelAI's free size: the shape's own size when locked, else ≤ 1 MP. */
+export function capSize(w, hh, shapeId) {
+  const shape = shapeId && SHAPES.find((s) => s.id === shapeId);
+  if (shape) { const k = Math.min(1, shape.w / w, shape.h / hh); return { w: Math.min(shape.w, Math.round(w * k)), h: Math.min(shape.h, Math.round(hh * k)) }; }
+  if (w * hh <= FREE_PIXELS) return { w, h: hh };
+  // free shape: multiples of 64 within 1 MP, so the box goes out 1:1
+  const k = Math.sqrt(FREE_PIXELS / (w * hh));
+  let cw = floor64(w * k), ch = floor64(hh * k);
+  while ((cw + 64) * ch <= FREE_PIXELS && cw + 64 <= w) cw += 64;
+  while (cw * (ch + 64) <= FREE_PIXELS && ch + 64 <= hh) ch += 64;
+  return { w: cw, h: ch };
+}
+/** Sides of the box that meet kept image (a seam); sides on the image border need no keep-free band. */
+export const seamSides = (r, W, H) => ({ l: r.x > 0, t: r.y > 0, r: r.x + r.w < W, b: r.y + r.h < H });
+/** Clear the keep-free band (b pixels, at generation size) from a cropped mask, on the seam sides. */
+export function clearBorder(mask, plan, W, H) {
+  const b = plan.border || 0;
+  if (!b || !mask) return mask;
+  const s = seamSides(plan.rect, W, H), x = mask.getContext('2d'), mw = mask.width, mh = mask.height;
+  if (s.l) x.clearRect(0, 0, b, mh);
+  if (s.r) x.clearRect(mw - b, 0, b, mh);
+  if (s.t) x.clearRect(0, 0, mw, b);
+  if (s.b) x.clearRect(0, mh - b, mw, b);
+  return mask;
+}
+
+export function planRegion(req, W, H, bbox, { res = 'free', lock = false, cap = false, border = 0 } = {}) {
   if (req.mode === 'focus' || req.mode === 'stitch') {
     let r = req.rect ? { ...req.rect } : defaultFocus(bbox, W, H, lock);
     let grown = false;
@@ -115,8 +141,22 @@ export function planRegion(req, W, H, bbox, { res = 'free', lock = false } = {})
       // the shape must still hold the mask; if the image is too narrow for that, the box stays free
       if (!bbox || contains(lr, bbox)) { r = { x: lr.x, y: lr.y, w: lr.w, h: lr.h }; shape = lr.shape; }
     }
+    // capped: never bigger than NovelAI's free size (as long as the mask still fits)
+    let capOver = false;
+    if (cap) {
+      const c = capSize(r.w, r.h, shape);
+      if (c.w < r.w || c.h < r.h) {
+        const cr = { x: clamp(Math.round(r.x + (r.w - c.w) / 2), 0, W - c.w), y: clamp(Math.round(r.y + (r.h - c.h) / 2), 0, H - c.h), w: c.w, h: c.h };
+        if (bbox && !contains(cr, bbox)) {
+          // slide the smaller box over the mask; if it still can't hold it, stay bigger
+          cr.x = clamp(cr.x, bbox.x + bbox.w - cr.w, bbox.x); cr.y = clamp(cr.y, bbox.y + bbox.h - cr.h, bbox.y);
+          cr.x = clamp(cr.x, 0, W - cr.w); cr.y = clamp(cr.y, 0, H - cr.h);
+        }
+        if (!bbox || contains(cr, bbox)) r = cr; else capOver = true;
+      }
+    }
     const { gw, gh } = focusGenSize(r, res, shape);
-    return { mode: 'focus', rect: r, gw, gh, scale: gw / r.w, grown, shape };
+    return { mode: 'focus', rect: r, gw, gh, scale: gw / r.w, grown, shape, capOver, border: Math.min(border, Math.floor(Math.min(gw, gh) / 4 / 8) * 8) };
   }
   // stitch: the biggest full-resolution window, placed over the mask
   const size = stitchWindowSize(W, H, bbox ? Math.min(bbox.w, W) : 0, bbox ? Math.min(bbox.h, H) : 0);

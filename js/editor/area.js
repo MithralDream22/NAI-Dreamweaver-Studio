@@ -5,9 +5,9 @@
 
 import { h, toast } from '../util.js';
 import { state, setGen } from '../state.js';
-import { seg, switchEl } from '../ui/widgets.js';
+import { seg, switchEl, slider } from '../ui/widgets.js';
 import * as gen from '../generate.js';
-import { needsStitch, shrunkSize, maskBBox, defaultFocus, planRegion, FREE_PIXELS, SHAPES, nearestShape } from '../regions.js';
+import { needsStitch, shrunkSize, maskBBox, defaultFocus, planRegion, FREE_PIXELS, SHAPES, nearestShape, capSize, seamSides } from '../regions.js';
 
 let E = null;
 let bboxCache = { mask: null, v: -1, box: null };
@@ -58,7 +58,9 @@ export function areaSummary(plan) {
   const r = plan.rect;
   const k = plan.gw / r.w;
   const how = Math.abs(k - 1) < 0.02 ? '1:1' : k > 1 ? '×' + k.toFixed(1) + ' detail' : 'shrunk ×' + k.toFixed(2);
-  return `Sends ${r.w}×${r.h} as ${plan.gw}×${plan.gh} (${how})${plan.gw * plan.gh <= FREE_PIXELS ? ' · free size' : ''}; the result is stitched back into the full ${E.doc.w}×${E.doc.h} image. Outside the box nothing changes.`;
+  return `Sends ${r.w}×${r.h} as ${plan.gw}×${plan.gh} (${how})${plan.gw * plan.gh <= FREE_PIXELS ? ' · free size' : ''}; the result is stitched back into the full ${E.doc.w}×${E.doc.h} image. Outside the box nothing changes.`
+    + (plan.border ? ` The outer ${plan.border} px (≈ ${Math.round(plan.border / plan.scale)} px of the image) are kept free of mask.` : '')
+    + (plan.capOver ? ' ⚠ The mask is bigger than the free size, so the box is bigger than the cap.' : '');
 }
 
 /** Mode buttons + summary, shared by the prompt panel and the tool box. */
@@ -82,7 +84,17 @@ function focusSettings() {
   fr.title = RES_TIP;
   const lock = switchEl('NovelAI shapes', fopts().lock, (v) => setFocusOpt({ focusShape: v }),
     'Keep the box at NovelAI’s shapes — square 1024×1024, portrait 832×1216, landscape 1216×832 (the nearest one) — so it is sent at exactly that size');
-  return [h('div.row.wrap', h('span.small.muted', 'Sent at'), fr), lock];
+  const cap = switchEl('Cap at the free size', fopts().cap, (v) => setFocusOpt({ focusCap: v }),
+    'The box can’t be dragged bigger than NovelAI’s free size (1 MP; with NovelAI shapes exactly 1024×1024, 832×1216 or 1216×832), so it is never shrunk on the way');
+  const i2i = state.gen.i2i;
+  const bord = switchEl('Keep-free border', !!i2i.focusBorderOn, (v) => setFocusOpt({ focusBorderOn: v }),
+    'A band just inside the box where the mask is not sent, so nothing changes at the seams and the result stitches in seamlessly (sides on the image edge need none)');
+  const out = [h('div.row.wrap', h('span.small.muted', 'Sent at'), fr), lock, cap, bord];
+  if (i2i.focusBorderOn) {
+    out.push(slider('Border', 8, 128, 8, i2i.focusBorder || 32, (v) => { i2i.focusBorder = Math.max(8, Math.round(v / 8) * 8); setGen({ i2i }, 'editor'); E.emit('area'); E.requestDraw(); },
+      { title: 'Width of the keep-free band in pixels of what NovelAI gets (8 = one latent block)', numStep: 8 }));
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ overlay
@@ -93,6 +105,22 @@ function drawArea(ctx, plan, strong) {
   ctx.fillStyle = strong ? 'rgba(0,0,0,.45)' : 'rgba(0,0,0,.22)';
   ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(r.x, r.y, r.w, r.h); ctx.fill('evenodd');
   const col = '#ffd479';
+  if (plan.border) {
+    // keep-free band: hatched, on the sides that meet the rest of the image
+    const b = plan.border / plan.scale, sd = seamSides(r, W, H);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.rect(r.x + (sd.l ? b : 0), r.y + (sd.t ? b : 0), r.w - (sd.l ? b : 0) - (sd.r ? b : 0), r.h - (sd.t ? b : 0) - (sd.b ? b : 0));
+    ctx.clip('evenodd');
+    ctx.fillStyle = 'rgba(255,212,121,.14)'; ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.strokeStyle = 'rgba(255,212,121,.35)'; ctx.lineWidth = 1.2 / z;
+    const step = 10 / z;
+    ctx.beginPath();
+    for (let t = -r.h; t < r.w; t += step) { ctx.moveTo(r.x + t, r.y + r.h); ctx.lineTo(r.x + t + r.h, r.y); }
+    ctx.stroke();
+    ctx.restore();
+  }
   ctx.lineWidth = 3 / z; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.strokeRect(r.x, r.y, r.w, r.h);
   ctx.lineWidth = 1.6 / z; ctx.strokeStyle = col; ctx.setLineDash([8 / z, 5 / z]); ctx.strokeRect(r.x, r.y, r.w, r.h);
   ctx.setLineDash([]);
@@ -161,6 +189,7 @@ export const areaTool = {
       r = { x, y, w, h: hh };
     }
     if (drag.kind !== 'move' && fopts().lock) r = shapeDrag(r, drag, W, H);
+    if (drag.kind !== 'move' && fopts().cap) r = capDrag(r, drag, W, H);
     r.x = Math.max(0, Math.round(r.x)); r.y = Math.max(0, Math.round(r.y));
     r.w = Math.max(64, Math.min(Math.round(r.w), W - r.x)); r.h = Math.max(64, Math.min(Math.round(r.h), H - r.y));
     a.rect = r;
@@ -189,6 +218,21 @@ export const areaTool = {
     } else el.append(h('p.small.muted', 'The whole image is sent. Pick 🎯 Focus area to send just a part — at NovelAI’s free size, stitched back into the full image.'));
   },
 };
+
+/** With the cap on, a resized box stops at NovelAI's free size (the dragged corner / edge stops). */
+function capDrag(r, d, W, H) {
+  const shape = fopts().lock ? nearestShape(Math.max(1, r.w), Math.max(1, r.h)).id : null;
+  const c = capSize(r.w, r.h, shape);
+  if (c.w >= r.w && c.h >= r.h) return r;
+  const id = d.kind === 'new' ? 'new' : d.id;
+  let x = r.x, y = r.y;
+  if (id === 'new') { if (d.start.x > r.x) x = d.start.x - c.w; if (d.start.y > r.y) y = d.start.y - c.h; }
+  else {
+    if (id.includes('w')) x = r.x + r.w - c.w; else if (!id.includes('e')) x = r.x + (r.w - c.w) / 2;
+    if (id.includes('n')) y = r.y + r.h - c.h; else if (!id.includes('s')) y = r.y + (r.h - c.h) / 2;
+  }
+  return { x: Math.max(0, Math.min(x, W - c.w)), y: Math.max(0, Math.min(y, H - c.h)), w: c.w, h: c.h };
+}
 
 /** Resize with the shape lock: the box keeps the proportions of the nearest NovelAI shape. */
 function shapeDrag(r, d, W, H) {
