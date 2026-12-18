@@ -608,13 +608,16 @@ function onPointerDown(e) {
   // a stroke is running with another device: leave it alone (palm rejection; also mouse vs pen)
   if (toolPointer != null && toolPointer !== e.pointerId && pointers.has(toolPointer) && !(e.pointerType === 'touch' && toolPointerType === 'touch')) return;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (e.pointerType === 'touch' && pointers.size === 2) {
+  if (e.pointerType === 'touch' && pointers.size >= 2) {
     if (toolPointer != null) { E.tool?.onCancel?.(); toolPointer = null; }
-    const [a, b] = [...pointers.values()];
-    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+    // a one-finger pan in progress ends here — left running, it would snap the view back to where the
+    // pan started (scaled by the new zoom) as soon as the pinch ends
+    pan = null;
+    pinch = pinchState();
+    capture(e);
     return;
   }
-  if (wantsPan(e)) { pan = { x: e.clientX, y: e.clientY, px: E.view.panX, py: E.view.panY }; capture(e); e.preventDefault(); return; }
+  if (wantsPan(e)) { pan = { id: e.pointerId, x: e.clientX, y: e.clientY, px: E.view.panX, py: E.view.panY }; capture(e); e.preventDefault(); return; }
   if (e.button === 2) return;
   if (E.charPos) {
     const hit = markerAt(E.toDoc(e));
@@ -627,15 +630,24 @@ function onPointerDown(e) {
   toolPointer = e.pointerId; toolPointerType = e.pointerType;
   E.tool.onDown?.(E.toDoc(e), e, pressure(e));
 }
+/** Pinch from two touch points (the given pointer ids, or the first two down). */
+function pinchState(ids = null) {
+  const ent = ids ? ids.map((id) => [id, pointers.get(id)]).filter(([, p]) => p) : [...pointers.entries()].slice(0, 2);
+  if (ent.length < 2) return null;
+  const [[ia, a], [ib, b]] = ent;
+  return { ids: [ia, ib], d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+}
 function onPointerMove(e) {
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pinch && pointers.size === 2) {
-    const [a, b] = [...pointers.values()];
-    const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+  if (pinch) {
+    if (!pinch.ids.includes(e.pointerId)) return;
+    const q = pinchState(pinch.ids);
+    if (!q) return;
     const r = viewCv.getBoundingClientRect();
-    E.view.panX += cx - pinch.cx; E.view.panY += cy - pinch.cy;
-    E.zoomAt(cx - r.left, cy - r.top, d / pinch.d);
-    pinch = { d, cx, cy };
+    E.view.panX += q.cx - pinch.cx; E.view.panY += q.cy - pinch.cy;
+    if (pinch.d > 4) E.zoomAt(q.cx - r.left, q.cy - r.top, q.d / pinch.d);
+    else E.requestDraw();
+    pinch = q;
     return;
   }
   if (markerDrag && markerDrag.id === e.pointerId) {
@@ -645,7 +657,9 @@ function onPointerMove(e) {
     E.requestDraw();
     return;
   }
-  if (pan) { E.view.panX = pan.px + e.clientX - pan.x; E.view.panY = pan.py + e.clientY - pan.y; E.requestDraw(); return; }
+  if (pan && e.pointerId === pan.id) {   // only the finger / button that pans moves the view
+    E.view.panX = pan.px + e.clientX - pan.x; E.view.panY = pan.py + e.clientY - pan.y; E.requestDraw(); return;
+  }
   const p = E.toDoc(e);
   lastPos = p;
   hovering = true;
@@ -659,7 +673,14 @@ function onPointerMove(e) {
 }
 function onPointerUp(e) {
   pointers.delete(e.pointerId);
-  if (pinch && pointers.size < 2) { pinch = null; return; }
+  if (pinch) {
+    if (pointers.size >= 2) { pinch = pinchState(); return; }   // a third finger lifted: go on with the other two
+    pinch = null;
+    // one finger stays down: it carries on panning from where it is now (no jump), if fingers pan
+    const [rest] = [...pointers.entries()];
+    if (rest && fingersPan()) pan = { id: rest[0], x: rest[1].x, y: rest[1].y, px: E.view.panX, py: E.view.panY };
+    return;
+  }
   if (markerDrag && markerDrag.id === e.pointerId) {
     const c = markerDrag.c;
     markerDrag = null;
@@ -671,7 +692,7 @@ function onPointerUp(e) {
     E.requestDraw();
     return;
   }
-  if (pan) { pan = null; return; }
+  if (pan && e.pointerId === pan.id) { pan = null; return; }
   if (toolPointer === e.pointerId) { toolPointer = null; E.tool?.onUp?.(E.toDoc(e), e); E.requestDraw(); }
 }
 function onWheel(e) {
