@@ -1,9 +1,9 @@
-// Partial-image generation for Img2Img / Inpaint:
-//  * Focused Inpaint — only a chosen area is sent, scaled to ≤ 1 MP (free with Opus) or ≤ 3 MP for more
-//    detail; the result is scaled back and blended in through the mask, the rest of the image is untouched.
-//  * Re-Stitcher — for images larger than NovelAI accepts: instead of shrinking the whole picture, the
-//    biggest window NovelAI can take is cut out at full resolution, generated, and stitched back into the
-//    untouched remainder, so the image keeps its full size and sharpness.
+// Partial-image generation for Img2Img / Inpaint — the 🎯 Focus area (Re-Stitcher):
+// only a chosen box of the image is sent, at NovelAI's free resolution by default (small boxes are scaled
+// up for more detail, big ones down), at up to 3 MP, or 1:1 at its own pixels. The result is scaled back and
+// stitched into the untouched rest through the mask, so any image size works and keeps its full size.
+// With "NovelAI shapes" the box keeps the shape of NovelAI's sizes (1024×1024, 832×1216, 1216×832), so
+// it is sent at exactly that size.
 
 import { MAX_PIXELS, snap64 } from './api/models.js';
 import { makeCanvas, resizeCanvas, clamp } from './util.js';
@@ -45,12 +45,46 @@ function clampTo(r, W, H, min = 64) {
 }
 
 /** A sensible focus area: the mask with generous context around it (or the middle of the image). */
-export function defaultFocus(bbox, W, H) {
-  if (!bbox) { const s = Math.round(Math.min(W, H) * 0.5); return clampTo({ x: (W - s) / 2, y: (H - s) / 2, w: s, h: s }, W, H); }
-  const p = Math.max(96, Math.round(Math.max(bbox.w, bbox.h) * 0.45));
-  const r = pad(bbox, p);
-  const side = Math.max(r.w, r.h, 384);
-  return clampTo({ x: r.x + (r.w - side) / 2, y: r.y + (r.h - side) / 2, w: side, h: side }, W, H);
+export function defaultFocus(bbox, W, H, lock = false) {
+  let r;
+  if (!bbox) { const s = Math.round(Math.min(W, H) * 0.5); r = clampTo({ x: (W - s) / 2, y: (H - s) / 2, w: s, h: s }, W, H); }
+  else {
+    const p = Math.max(96, Math.round(Math.max(bbox.w, bbox.h) * 0.45));
+    const pr = pad(bbox, p);
+    // keep the mask's proportions (within NovelAI's range), with enough context around it
+    const w = Math.max(pr.w, 384), hh = Math.max(pr.h, 384);
+    r = clampTo({ x: pr.x + (pr.w - w) / 2, y: pr.y + (pr.h - hh) / 2, w, h: hh }, W, H);
+  }
+  if (!lock) return r;
+  const lr = lockRect(r, W, H);
+  return { x: lr.x, y: lr.y, w: lr.w, h: lr.h };
+}
+
+/** NovelAI's standard shapes; the focus box can be locked to the nearest one. */
+export const SHAPES = [{ id: 'square', w: 1024, h: 1024 }, { id: 'portrait', w: 832, h: 1216 }, { id: 'landscape', w: 1216, h: 832 }];
+export const nearestShape = (w, h) => SHAPES.reduce((b, s) => (Math.abs(Math.log(s.w / s.h / (w / h))) < Math.abs(Math.log(b.w / b.h / (w / h))) ? s : b));
+/** Grow a box to a shape's proportions around its centre, then fit it into the image (shrinking if needed). */
+export function lockRect(r, W, H, shape = nearestShape(r.w, r.h)) {
+  const ar = shape.w / shape.h;
+  let w = r.w, hh = r.h;
+  if (w / hh < ar) w = hh * ar; else hh = w / ar;
+  const k = Math.min(1, W / w, H / hh);
+  w = Math.max(16, Math.floor(w * k)); hh = Math.max(16, Math.floor(w / ar));
+  const x = clamp(Math.round(r.x + r.w / 2 - w / 2), 0, W - w), y = clamp(Math.round(r.y + r.h / 2 - hh / 2), 0, H - hh);
+  return { x, y, w, h: hh, shape: shape.id };
+}
+/** Generation size for a box. res: 'free' (≤ 1 MP), 'max' (≤ 3 MP) or 'native' (its own pixels, ≤ 3 MP). */
+export function focusGenSize(r, res = 'free', shapeId = null) {
+  const shape = shapeId && SHAPES.find((s) => s.id === shapeId);
+  if (shape && res === 'free') return { gw: shape.w, gh: shape.h };
+  const limit = res === 'free' ? FREE_PIXELS : MAX_PIXELS;
+  const bw = shape ? shape.w : r.w, bh = shape ? shape.h : r.h;
+  let k = Math.sqrt(limit / (bw * bh));
+  if (res === 'native') k = Math.min(Math.sqrt(MAX_PIXELS / (r.w * r.h)), 1) * (r.w / bw);
+  let gw = Math.min(floor64(bw * k), MAX_SIDE), gh = Math.min(floor64(bh * k), MAX_SIDE);
+  if (shape && res !== 'native') gh = Math.min(floor64(gw * bh / bw), MAX_SIDE);
+  while (gw * gh > limit && gw > 64 && gh > 64) { if (gw >= gh) gw -= 64; else gh -= 64; }
+  return { gw, gh };
 }
 
 /** Largest window (multiples of 64, ≤ NovelAI's limit) that fits the image and can hold minW×minH. */
@@ -69,16 +103,20 @@ export function stitchWindowSize(W, H, minW = 0, minH = 0) {
  * Work out what to send. req = {mode: 'focus'|'stitch', rect?}; returns
  * {mode, rect (in image pixels), gw, gh (what NovelAI gets), scale, grown?, moved?, fallback?}.
  */
-export function planRegion(req, W, H, bbox, { focusMax = FREE_PIXELS } = {}) {
-  if (req.mode === 'focus') {
-    let r = req.rect ? { ...req.rect } : defaultFocus(bbox, W, H);
+export function planRegion(req, W, H, bbox, { res = 'free', lock = false } = {}) {
+  if (req.mode === 'focus' || req.mode === 'stitch') {
+    let r = req.rect ? { ...req.rect } : defaultFocus(bbox, W, H, lock);
     let grown = false;
     if (bbox && !contains(r, bbox)) { r = union(r, pad(bbox, 8)); grown = true; }
-    r = clampTo(r, W, H);
-    const k = Math.sqrt(Math.min(focusMax, MAX_PIXELS) / (r.w * r.h));
-    let gw = Math.min(floor64(r.w * k), MAX_SIDE), gh = Math.min(floor64(r.h * k), MAX_SIDE);
-    while (gw * gh > focusMax && gw > 64 && gh > 64) { if (gw >= gh) gw -= 64; else gh -= 64; }
-    return { mode: 'focus', rect: r, gw, gh, scale: gw / r.w, grown };
+    r = clampTo(r, W, H, 16);
+    let shape = null;
+    if (lock) {
+      const lr = lockRect(r, W, H);
+      // the shape must still hold the mask; if the image is too narrow for that, the box stays free
+      if (!bbox || contains(lr, bbox)) { r = { x: lr.x, y: lr.y, w: lr.w, h: lr.h }; shape = lr.shape; }
+    }
+    const { gw, gh } = focusGenSize(r, res, shape);
+    return { mode: 'focus', rect: r, gw, gh, scale: gw / r.w, grown, shape };
   }
   // stitch: the biggest full-resolution window, placed over the mask
   const size = stitchWindowSize(W, H, bbox ? Math.min(bbox.w, W) : 0, bbox ? Math.min(bbox.h, H) : 0);

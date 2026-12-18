@@ -43,7 +43,7 @@ export function buildCanvasCard({ getDoc, getPlan, keep = false }) {
       const hasMask = doc ? gen.maskHasContent(doc.mask) : false;
       const plan = getPlan?.();
       const est = gen.costEstimate(plan ? { genSize: { w: plan.gw, h: plan.gh }, inpaint: hasMask } : { canvas: doc ? { width: doc.w, height: doc.h } : null, inpaint: hasMask });
-      return { label: (hasMask ? '✨ Inpaint' : '✨ Img2Img') + (plan ? (plan.mode === 'focus' ? ' 🎯' : ' 🧵') : ''), cost: gen.costLabel(est, 'uses V5 allowance'), inpaint: hasMask };
+      return { label: (hasMask ? '✨ Inpaint' : '✨ Img2Img') + (plan ? ' 🎯' : ''), cost: gen.costLabel(est, 'uses V5 allowance'), inpaint: hasMask };
     },
     open() { maskState = null; this.update(); },
     refreshArea() { render(); },

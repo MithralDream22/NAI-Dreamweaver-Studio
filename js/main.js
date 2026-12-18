@@ -6,8 +6,10 @@ import { buildStage } from './ui/stage.js';
 import { restoreChunks } from './ui/chunks.js';
 import * as gen from './generate.js';
 import { toast, isTyping, clamp } from './util.js';
+import { initTooltips } from './tooltips.js';
 
 applyTheme();
+initTooltips();
 
 const sidebarEl = document.getElementById('sidebar');
 const stageEl = document.getElementById('stage');

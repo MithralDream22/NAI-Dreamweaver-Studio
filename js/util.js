@@ -78,12 +78,25 @@ export const bus = new Emitter();
 
 // ------------------------------------------------------------------ toasts & dialogs
 
+/** Toasts sit over the picture, away from the bars of buttons: at the top of the image view, or above
+ *  the status line of the canvas. */
+function placeToasts(root) {
+  const ed = document.getElementById('editor');
+  const view = ed && !ed.hidden ? ed.querySelector('.ed-view') : document.querySelector('.viewer');
+  const st = root.style;
+  if (!view || !view.offsetWidth) { st.left = '50%'; st.top = 'auto'; st.bottom = '16px'; return; }
+  const r = view.getBoundingClientRect();
+  st.left = Math.round(r.left + r.width / 2) + 'px';
+  if (ed && !ed.hidden) { st.top = 'auto'; st.bottom = Math.round(innerHeight - r.bottom + 40) + 'px'; }
+  else { st.bottom = 'auto'; st.top = Math.round(r.top + 14) + 'px'; }
+}
 export function toast(msg, opts = {}) {
   const root = document.getElementById('toasts');
   const kind = opts.kind || 'info';
-  const t = h('div.toast.' + kind, h('span', msg));
+  const t = h('div.toast.' + kind + (opts.action ? '.has-action' : ''), h('span', msg));
   if (opts.action) t.append(h('button.btn.small', { on: { click: () => { opts.action.fn(); t.remove(); } } }, opts.action.label));
   t.addEventListener('click', (e) => { if (e.target === t) t.remove(); });
+  placeToasts(root);
   root.append(t);
   setTimeout(() => t.classList.add('out'), opts.ms || (kind === 'error' ? 7000 : 3200));
   setTimeout(() => t.remove(), (opts.ms || (kind === 'error' ? 7000 : 3200)) + 400);

@@ -306,20 +306,22 @@ export function costEstimate(opts = {}) {
 
 // ------------------------------------------------------------------ partial-image plans
 
-export const focusMaxPixels = () => (state.gen.i2i.focusRes === 'max' ? MAX_PIXELS : FREE_PIXELS);
+/** Focus area options: resolution ('free' | 'max' | 'native') and the NovelAI-shape lock. */
+export const focusOpts = () => ({ res: state.gen.i2i.focusRes || 'free', lock: state.gen.i2i.focusShape !== false });
+export const focusMaxPixels = () => (state.gen.i2i.focusRes === 'free' || !state.gen.i2i.focusRes ? FREE_PIXELS : MAX_PIXELS);
 /** Plan for a region request against a source canvas (+ mask). */
 export function regionPlan(req, canvas, mask) {
   if (!req || !canvas) return null;
   const bbox = mask && maskHasContent(mask) ? maskBBox(mask) : null;
-  return planRegion(req, canvas.width, canvas.height, bbox, { focusMax: focusMaxPixels() });
+  return planRegion(req, canvas.width, canvas.height, bbox, focusOpts());
 }
-/** The sidebar's base image uses the Re-Stitcher automatically when it is switched on and the image is too big. */
+/** The sidebar's base image: with 🎯 Focus area switched on, a box around the mask is sent (automatic). */
 let sbCache = { key: null, plan: null };
 export function sidebarPlan() {
   const c = base.canvas;
-  if (!c || !state.gen.i2i.restitch || !needsStitch(c.width, c.height)) return null;
-  const key = c.width + 'x' + c.height + ':' + (base.mask ? base.maskVersion || 0 : 'none');
-  if (sbCache.key !== key || sbCache.c !== c || sbCache.m !== base.mask) sbCache = { key, c, m: base.mask, plan: regionPlan({ mode: 'stitch' }, c, base.mask) };
+  if (!c || !state.gen.i2i.restitch || (!needsStitch(c.width, c.height) && !maskHasContent(base.mask))) return null;
+  const key = c.width + 'x' + c.height + ':' + (base.mask ? base.maskVersion || 0 : 'none') + ':' + JSON.stringify(focusOpts());
+  if (sbCache.key !== key || sbCache.c !== c || sbCache.m !== base.mask) sbCache = { key, c, m: base.mask, plan: regionPlan({ mode: 'focus' }, c, base.mask) };
   return sbCache.plan;
 }
 

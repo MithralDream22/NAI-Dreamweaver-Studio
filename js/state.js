@@ -34,7 +34,7 @@ const gen = {
   interactions: [],
   useCoords: false,
   vibes: [], refs: [],
-  i2i: { strength: 0.7, inpaintStrength: 1, noise: 0, colorCorrect: true, restitch: false, focusRes: 'free' },
+  i2i: { strength: 0.7, inpaintStrength: 1, noise: 0, colorCorrect: true, restitch: false, focusRes: 'free', focusShape: true },
   perFamily: {},
 };
 
@@ -53,7 +53,7 @@ const saveUi = persisted('ndws.ui.v1', ui);
 const saveChunks = persisted('ndws.chunks.v1', chunks);
 // merge nested defaults that may be missing in older saves
 settings.enhance = { modelKey: 'v5', effort: 'high', strength: 0.2, noise: 0, scale: 'max', ...settings.enhance };
-gen.i2i = { strength: 0.7, inpaintStrength: 1, noise: 0, colorCorrect: true, restitch: false, focusRes: 'free', ...gen.i2i };
+gen.i2i = { strength: 0.7, inpaintStrength: 1, noise: 0, colorCorrect: true, restitch: false, focusRes: 'free', focusShape: true, ...gen.i2i };
 
 // one-time switch to the NovelAI theme as the new default
 if ((settings.themeVersion || 1) < 2) {

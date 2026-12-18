@@ -1,20 +1,30 @@
-// Generation area for the canvas: Whole image, 🎯 Focused Inpaint (send only a chosen area, scaled to
-// ≤ 1 MP so it stays free) or 🧵 Re-Stitcher (full-resolution window of an image that is too big for
-// NovelAI, stitched back into the rest). The area shows on the canvas with every tool; the 🎯 Area tool
-// draws, moves and resizes it.
+// Generation area for the canvas: Whole image, or a 🎯 Focus area (the Re-Stitcher): only a box is sent —
+// at NovelAI's free resolution by default, ≤ 3 MP or 1:1 — and the result is stitched back into the rest.
+// "NovelAI shapes" keeps the box at 1:1, 832:1216 or 1216:832 so it goes out at exactly those sizes.
+// The area shows on the canvas with every tool; the mask tool's 🎯 Area mode moves and resizes it.
 
 import { h, toast } from '../util.js';
 import { state, setGen } from '../state.js';
-import { seg } from '../ui/widgets.js';
+import { seg, switchEl } from '../ui/widgets.js';
 import * as gen from '../generate.js';
-import { needsStitch, shrunkSize, maskBBox, defaultFocus, planRegion, FREE_PIXELS } from '../regions.js';
+import { needsStitch, shrunkSize, maskBBox, defaultFocus, planRegion, FREE_PIXELS, SHAPES, nearestShape } from '../regions.js';
 
 let E = null;
 let bboxCache = { mask: null, v: -1, box: null };
 let maskVersion = 0;
 
-/** doc.area = {mode: 'whole'|'focus'|'stitch', rect} */
-export const areaOf = (doc) => (doc.area ||= { mode: 'whole', rect: null });
+/** doc.area = {mode: 'whole'|'focus', rect} (older projects' 'stitch' areas become focus areas) */
+export const areaOf = (doc) => {
+  const a = (doc.area ||= { mode: 'whole', rect: null });
+  if (a.mode === 'stitch') a.mode = 'focus';
+  return a;
+};
+const fopts = () => gen.focusOpts();
+const RES = [['free', '≤ 1 MP · free'], ['max', '≤ 3 MP'], ['native', '1:1 pixels']];
+const RES_TIP = 'Size the focus area is sent at. ≤ 1 MP is free with Opus (up to 28 steps): small boxes get scaled up for detail, big ones down. ≤ 3 MP: more detail, costs Anlas. 1:1: the box\'s own pixels (shrunk only past 3 MP).';
+function setFocusOpt(patch) { Object.assign(state.gen.i2i, patch); setGen({ i2i: state.gen.i2i }, 'editor'); syncRect(); E.emit('area'); E.refreshPanel(); E.requestDraw(); }
+/** Store the box as planned (shape lock applied), so what you see is what is sent. */
+function syncRect() { const a = areaOf(E.doc); if (a.mode !== 'focus') return; const p = currentPlan(); if (p) a.rect = { ...p.rect }; }
 function bbox() {
   if (bboxCache.mask !== E.doc.mask || bboxCache.v !== maskVersion) bboxCache = { mask: E.doc.mask, v: maskVersion, box: maskBBox(E.doc.mask) };
   return bboxCache.box;
@@ -24,15 +34,13 @@ export function currentPlan() {
   if (!E?.doc) return null;
   const a = areaOf(E.doc);
   if (a.mode === 'whole') return null;
-  return planRegion({ mode: a.mode, rect: a.rect }, E.doc.w, E.doc.h, bbox(), { focusMax: gen.focusMaxPixels() });
+  return planRegion({ mode: a.mode, rect: a.rect }, E.doc.w, E.doc.h, bbox(), fopts());
 }
 export function setArea(mode, rect) {
   const a = areaOf(E.doc);
   if (mode && mode !== a.mode) {
     a.mode = mode;
-    if (mode === 'focus' && !a.rect) a.rect = defaultFocus(bbox(), E.doc.w, E.doc.h);
-    if (mode === 'stitch') a.rect = null;
-    if (mode === 'focus' && a.rect && (a.rect.w > E.doc.w || a.rect.h > E.doc.h)) a.rect = defaultFocus(bbox(), E.doc.w, E.doc.h);
+    if (mode === 'focus' && (!a.rect || a.rect.w > E.doc.w || a.rect.h > E.doc.h)) a.rect = defaultFocus(bbox(), E.doc.w, E.doc.h, fopts().lock);
   }
   if (rect !== undefined) a.rect = rect;
   E.emit('area');
@@ -44,16 +52,13 @@ export const tooBig = () => E?.doc && needsStitch(E.doc.w, E.doc.h);
 export function areaSummary(plan) {
   if (!E?.doc) return '';
   if (!plan) {
-    if (tooBig()) { const s = shrunkSize(E.doc.w, E.doc.h); return `⚠ ${E.doc.w}×${E.doc.h} is too big for NovelAI: it gets a shrunken ${s.w}×${s.h} copy and the result comes back smaller. Use 🧵 Re-Stitcher to keep full size.`; }
+    if (tooBig()) { const s = shrunkSize(E.doc.w, E.doc.h); return `⚠ ${E.doc.w}×${E.doc.h} is too big for NovelAI: it gets a shrunken ${s.w}×${s.h} copy and the result comes back smaller. Use a 🎯 Focus area to keep the full size.`; }
     return '';
   }
   const r = plan.rect;
-  if (plan.mode === 'focus') {
-    const k = plan.gw / r.w;
-    return `Sends ${r.w}×${r.h} as ${plan.gw}×${plan.gh} (${k >= 1 ? '×' + k.toFixed(1) + ' detail' : 'shrunk ×' + k.toFixed(2)})${plan.gw * plan.gh <= FREE_PIXELS ? ' · ≤ 1 MP' : ''}. Outside the box is not seen or changed.`;
-  }
-  if (plan.fallback) return `Mask too big for one full-size window: the area around it (${r.w}×${r.h}) goes as ${plan.gw}×${plan.gh}; everything else stays full resolution.`;
-  return `Sends a ${plan.gw}×${plan.gh} window at full resolution; the rest of the ${E.doc.w}×${E.doc.h} image is kept and stitched back.`;
+  const k = plan.gw / r.w;
+  const how = Math.abs(k - 1) < 0.02 ? '1:1' : k > 1 ? '×' + k.toFixed(1) + ' detail' : 'shrunk ×' + k.toFixed(2);
+  return `Sends ${r.w}×${r.h} as ${plan.gw}×${plan.gh} (${how})${plan.gw * plan.gh <= FREE_PIXELS ? ' · free size' : ''}; the result is stitched back into the full ${E.doc.w}×${E.doc.h} image. Outside the box nothing changes.`;
 }
 
 /** Mode buttons + summary, shared by the prompt panel and the tool box. */
@@ -61,19 +66,23 @@ export function areaControls({ compact = false } = {}) {
   const a = areaOf(E.doc);
   const big = tooBig();
   const plan = currentPlan();
-  const modes = [['whole', 'Whole'], ['focus', '🎯 Focus'], ['stitch', '🧵 Re-Stitch']];
+  const modes = [['whole', 'Whole image'], ['focus', '🎯 Focus area']];
   const s = seg(modes, a.mode, (v) => { setArea(v); if (v !== 'whole') E.editArea?.(); else E.refreshPanel(); });
   s.title = 'Generation area';
   const out = [h('div.row.wrap', h('span.small.muted', 'Area'), s)];
   const sum = areaSummary(plan);
   if (sum) out.push(h('p.small' + (sum.startsWith('⚠') ? '.warn-text' : '.muted'), sum));
-  if (big && a.mode === 'whole') out.push(h('button.btn.small', { on: { click: () => { setArea('stitch'); E.editArea?.(); } } }, '🧵 Use Re-Stitcher'));
-  if (a.mode === 'focus' && !compact) {
-    const fr = seg([['free', '≤ 1 MP (free)'], ['max', '≤ 3 MP (detail)']], state.gen.i2i.focusRes || 'free', (v) => { state.gen.i2i.focusRes = v; setGen({ i2i: state.gen.i2i }, 'editor'); E.emit('area'); E.requestDraw(); });
-    fr.title = 'Resolution the focus area is sent at. ≤ 1 MP is free with Opus (up to 28 steps).';
-    out.push(fr);
-  }
+  if (big && a.mode === 'whole') out.push(h('button.btn.small', { on: { click: () => { setArea('focus'); E.editArea?.(); } } }, '🎯 Use a focus area (keeps the full size)'));
+  if (a.mode === 'focus') out.push(...focusSettings());
   return out;
+}
+/** Resolution + shape lock for the focus area. */
+function focusSettings() {
+  const fr = seg(RES, fopts().res, (v) => setFocusOpt({ focusRes: v }));
+  fr.title = RES_TIP;
+  const lock = switchEl('NovelAI shapes', fopts().lock, (v) => setFocusOpt({ focusShape: v }),
+    'Keep the box at NovelAI’s shapes — square 1024×1024, portrait 832×1216, landscape 1216×832 (the nearest one) — so it is sent at exactly that size');
+  return [h('div.row.wrap', h('span.small.muted', 'Sent at'), fr), lock];
 }
 
 // ------------------------------------------------------------------ overlay
@@ -83,17 +92,17 @@ function drawArea(ctx, plan, strong) {
   ctx.save();
   ctx.fillStyle = strong ? 'rgba(0,0,0,.45)' : 'rgba(0,0,0,.22)';
   ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(r.x, r.y, r.w, r.h); ctx.fill('evenodd');
-  const col = plan.mode === 'focus' ? '#ffd479' : '#7ee0ff';
+  const col = '#ffd479';
   ctx.lineWidth = 3 / z; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.strokeRect(r.x, r.y, r.w, r.h);
   ctx.lineWidth = 1.6 / z; ctx.strokeStyle = col; ctx.setLineDash([8 / z, 5 / z]); ctx.strokeRect(r.x, r.y, r.w, r.h);
   ctx.setLineDash([]);
-  const label = plan.mode === 'focus' ? `🎯 Focus ${r.w}×${r.h} → ${plan.gw}×${plan.gh}` : `🧵 Re-Stitch ${plan.gw}×${plan.gh}${plan.fallback ? ' (shrunk)' : ' · 1:1'}`;
+  const label = `🎯 Focus ${r.w}×${r.h} → ${plan.gw}×${plan.gh}${plan.shape ? ' · ' + plan.shape : ''}`;
   ctx.font = `600 ${12 / z}px system-ui`;
   const tw = ctx.measureText(label).width + 12 / z;
   const ly = r.y > 22 / z ? r.y - 20 / z : r.y + 2 / z;
   ctx.fillStyle = 'rgba(0,0,0,.78)'; ctx.fillRect(r.x, ly, tw, 18 / z);
   ctx.fillStyle = col; ctx.textBaseline = 'middle'; ctx.fillText(label, r.x + 6 / z, ly + 9 / z);
-  if (strong && plan.mode === 'focus') {
+  if (strong) {
     for (const p of handlePts(r)) { ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1 / z; const s = 5 / z; ctx.fillRect(p.x - s, p.y - s, s * 2, s * 2); ctx.strokeRect(p.x - s, p.y - s, s * 2, s * 2); }
   }
   ctx.restore();
@@ -114,7 +123,7 @@ let drag = null;
 export const areaTool = {
   // no longer on the ribbon: the mask tool's 🎯 Area mode uses these handlers
   id: 'area', icon: '🎯', label: 'Generation area', short: 'Area', cursor: 'crosshair', allowMouse: true, hidden: true,
-  help: 'Choose what NovelAI gets. 🎯 Focus: drag a box around the part to inpaint (the mask must be inside); only that box is sent, at up to 1 MP, so it stays free and gets more detail. 🧵 Re-Stitch: for images too big for NovelAI — drag the full-resolution window where it should work; the rest of the image is kept and stitched back.',
+  help: 'Choose what NovelAI gets. 🎯 Focus area: drag a box around the part to change (the mask must be inside); only that box is sent — at the free size by default — and the result is stitched back, so any image keeps its full size. NovelAI shapes keeps the box square, portrait or landscape like NovelAI’s sizes.',
   init(e) {
     E = e;
     E.on('mask', () => { maskVersion++; });
@@ -122,17 +131,13 @@ export const areaTool = {
   },
   onDown(p) {
     const a = areaOf(E.doc);
-    if (a.mode === 'whole') { toast('Choose 🎯 Focus or 🧵 Re-Stitch first.'); return; }
+    if (a.mode === 'whole') { toast('Choose 🎯 Focus area first.'); return; }
     const plan = currentPlan();
     const r = plan.rect, tol = 9 / E.view.zoom;
-    if (a.mode === 'focus') {
-      const hd = handlePts(r).find((q) => Math.abs(q.x - p.x) <= tol && Math.abs(q.y - p.y) <= tol);
-      if (hd) { drag = { kind: 'resize', id: hd.id, r0: { ...r }, start: p }; return; }
-      if (p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h) { drag = { kind: 'move', r0: { ...r }, start: p }; return; }
-      drag = { kind: 'new', start: p, r0: { ...r } };
-      return;
-    }
-    drag = { kind: 'move', r0: { ...r }, start: p };    // stitch: the window has a fixed size, just move it
+    const hd = handlePts(r).find((q) => Math.abs(q.x - p.x) <= tol && Math.abs(q.y - p.y) <= tol);
+    if (hd) { drag = { kind: 'resize', id: hd.id, r0: { ...r }, start: p }; return; }
+    if (p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h) { drag = { kind: 'move', r0: { ...r }, start: p }; return; }
+    drag = { kind: 'new', start: p, r0: { ...r } };
   },
   onMove(p) {
     if (!drag) return;
@@ -155,21 +160,20 @@ export const areaTool = {
       if (hh < 0) { y += hh; hh = -hh; }
       r = { x, y, w, h: hh };
     }
+    if (drag.kind !== 'move' && fopts().lock) r = shapeDrag(r, drag, W, H);
     r.x = Math.max(0, Math.round(r.x)); r.y = Math.max(0, Math.round(r.y));
     r.w = Math.max(64, Math.min(Math.round(r.w), W - r.x)); r.h = Math.max(64, Math.min(Math.round(r.h), H - r.y));
     a.rect = r;
     E.requestDraw();
   },
-  onUp() { if (drag) { drag = null; E.emit('area'); E.refreshPanel(); } },
+  onUp() { if (drag) { drag = null; syncRect(); E.emit('area'); E.refreshPanel(); } },
   onHover(p) {
     const plan = currentPlan();
     if (!plan) return;
     const r = plan.rect, tol = 9 / E.view.zoom;
     const inside = p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h;
-    if (plan.mode === 'focus') {
-      const hd = handlePts(r).find((q) => Math.abs(q.x - p.x) <= tol && Math.abs(q.y - p.y) <= tol);
-      E.viewEl().style.cursor = hd ? (['n', 's'].includes(hd.id) ? 'ns-resize' : ['e', 'w'].includes(hd.id) ? 'ew-resize' : ['nw', 'se'].includes(hd.id) ? 'nwse-resize' : 'nesw-resize') : inside ? 'move' : 'crosshair';
-    } else E.viewEl().style.cursor = 'move';
+    const hd = handlePts(r).find((q) => Math.abs(q.x - p.x) <= tol && Math.abs(q.y - p.y) <= tol);
+    E.viewEl().style.cursor = hd ? (['n', 's'].includes(hd.id) ? 'ns-resize' : ['e', 'w'].includes(hd.id) ? 'ew-resize' : ['nw', 'se'].includes(hd.id) ? 'nwse-resize' : 'nesw-resize') : inside ? 'move' : 'crosshair';
   },
   onKey(e) {
     if (e.key.toLowerCase() === 'f' && !e.shiftKey) { fitToMask(); return true; }
@@ -179,20 +183,32 @@ export const areaTool = {
   panel(el) {
     const a = areaOf(E.doc);
     if (a.mode === 'focus') {
-      el.append(seg([['free', '≤ 1 MP (free)'], ['max', '≤ 3 MP (detail)']], state.gen.i2i.focusRes || 'free', (v) => { state.gen.i2i.focusRes = v; setGen({ i2i: state.gen.i2i }, 'editor'); E.emit('area'); E.refreshPanel(); }),
-        h('div.row.wrap', h('button.btn.small', { title: 'Box around the mask with some context (F)', on: { click: fitToMask } }, '⤢ Fit to mask'),
-          h('button.btn.small', { on: { click: () => setArea(null, { x: 0, y: 0, w: E.doc.w, h: E.doc.h }) } }, '⛶ Whole image')),
+      el.append(h('div.row.wrap', h('button.btn.small', { title: 'Box around the mask with some context (F)', on: { click: fitToMask } }, '⤢ Fit to mask'),
+          h('button.btn.small', { on: { click: () => { setArea(null, { x: 0, y: 0, w: E.doc.w, h: E.doc.h }); syncRect(); E.refreshPanel(); } } }, '⛶ As big as possible')),
         h('p.small.muted', 'Drag a new box, or drag inside / on the handles to move and resize. The mask must be inside the box. Smaller boxes get more detail; more context around the mask helps the result fit in.'));
-    } else if (a.mode === 'stitch') {
-      el.append(h('div.row.wrap', h('button.btn.small', { title: 'Put the window over the mask (F)', on: { click: fitToMask } }, '⤢ Center on mask')),
-        h('p.small.muted', tooBig() ? 'Drag the window to the part that should change. Everything outside it stays exactly as it is, at full resolution.' : 'This image already fits NovelAI, so the window covers all of it.'));
-    } else el.append(h('p.small.muted', 'The whole image is sent. Pick 🎯 Focus to inpaint just a part (free up to 1 MP), or 🧵 Re-Stitch for images that are too big for NovelAI.'));
+    } else el.append(h('p.small.muted', 'The whole image is sent. Pick 🎯 Focus area to send just a part — at NovelAI’s free size, stitched back into the full image.'));
   },
 };
 
+/** Resize with the shape lock: the box keeps the proportions of the nearest NovelAI shape. */
+function shapeDrag(r, d, W, H) {
+  const sh = nearestShape(Math.max(1, r.w), Math.max(1, r.h)), ar = sh.w / sh.h;
+  const id = d.kind === 'new' ? 'new' : d.id;
+  let w = r.w, hh = r.h;
+  if (id === 'e' || id === 'w') hh = w / ar;
+  else if (id === 'n' || id === 's') w = hh * ar;
+  else if (w / hh > ar) hh = w / ar; else w = hh * ar;
+  const k = Math.min(1, W / w, H / hh); w *= k; hh *= k;
+  let x = r.x, y = r.y;
+  if (id === 'e' || id === 'w') y = d.r0.y + d.r0.h / 2 - hh / 2;
+  else if (id === 'n' || id === 's') x = d.r0.x + d.r0.w / 2 - w / 2;
+  if (id === 'new') { if (d.start.x > r.x) x = d.start.x - w; if (d.start.y > r.y) y = d.start.y - hh; }
+  else { if (id.includes('w')) x = r.x + r.w - w; if (id.includes('n')) y = r.y + r.h - hh; }
+  return { x: Math.max(0, Math.min(x, W - w)), y: Math.max(0, Math.min(y, H - hh)), w, h: hh };
+}
+
 function fitToMask() {
   const a = areaOf(E.doc);
-  if (a.mode === 'focus') setArea(null, defaultFocus(bbox(), E.doc.w, E.doc.h));
-  else if (a.mode === 'stitch') setArea(null, null);
+  if (a.mode === 'focus') { setArea(null, defaultFocus(bbox(), E.doc.w, E.doc.h, fopts().lock)); syncRect(); }
   E.refreshPanel();
 }
