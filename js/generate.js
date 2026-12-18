@@ -463,15 +463,10 @@ export function enhancePlan(w, h, cfg = state.settings.enhance) {
 
 /** Enhance (upscale) an image. src = {blob} or {canvas}; meta = generation meta if known. */
 /**
- * Steps for an Enhance. Medium effort is fixed at 14 (set in the request); High uses the source image's
- * High-effort steps (≤ 28, so it stays free where it can) — but an image made on Medium only ran 14 steps,
- * which says nothing about High, so those get the High default of 23.
+ * Steps for an Enhance: the Steps from the image settings (Medium effort's fixed 14 is set in the request
+ * only for Medium Enhances). The source image's steps are never used, so a Medium image's 14 can't slip in.
  */
-function enhanceSteps(m, cfg) {
-  const srcMedium = m.effort === 'medium' || (m.steps === 14 && (m.modelKey === 'v5' || /diffusion-5-full/.test(String(m.model || ''))) && m.kind !== 'enhance' && !m.effort);
-  if (!m.steps || srcMedium || (m.kind === 'enhance' && m.steps === 14)) return 23;
-  return Math.min(28, m.steps);
-}
+const enhanceSteps = () => state.gen.steps || 23;
 
 export async function enhance(src, meta = null) {
   if (running) { toast('A generation is already running.'); return null; }
@@ -505,14 +500,14 @@ export async function enhance(src, meta = null) {
     const body = buildBody({
       modelKey: cfg.modelKey, effort: cfg.effort, action: 'img2img',
       prompt, uc, ucPresetText: preset?.text || '',
-      width: plan.reqW, height: plan.reqH, seed, steps: enhanceSteps(m, cfg), scale: m.scale ?? model.defaults.scale,
+      width: plan.reqW, height: plan.reqH, seed, steps: enhanceSteps(), scale: m.scale ?? model.defaults.scale,
       sampler: m.sampler || 'k_euler_ancestral', noiseSchedule: 'karras', cfgRescale: m.cfgRescale ?? 0,
       characters: chars, interactions,
       image: await canvasToBase64(flat), strength: cfg.strength, noise: cfg.noise, upscaledEnhance: plan.max,
     });
     const blob = await nai.generateImage(body, ac.signal);
     const rec = await saveResult(blob, {
-      ...m, kind: 'enhance', model: body.model, modelKey: cfg.modelKey, effort: cfg.effort, steps: body.parameters.steps,
+      ...m, kind: 'enhance', model: body.model, modelKey: cfg.modelKey, effort: cfg.effort, steps: enhanceSteps(),   // the Steps setting (a Medium Enhance still ran its fixed 14)
       seed, strength: cfg.strength, noise: cfg.noise, enhanceScale: cfg.scale, width: plan.outW, height: plan.outH,
       prompt: rawPrompt, uc: m.uc ?? g.uc, characters: charsSrc, interactions: ixSrc,
     });

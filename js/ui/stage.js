@@ -162,7 +162,7 @@ export function buildStage(stageEl, historyEl) {
     if (!current) { enhanceCost.textContent = ''; return; }
     const plan = gen.enhancePlan(current.w, current.h);
     const medium = plan.model.effort && state.settings.enhance.effort === 'medium';
-    const est = estimateAnlas({ width: plan.outW, height: plan.outH, steps: medium ? 14 : 23, medium, isOpus: !!gen.lastSubscription?.isOpus, strength: state.settings.enhance.strength, upscaledEnhance: plan.max, v5: plan.model.family === 'v5' });
+    const est = estimateAnlas({ width: plan.outW, height: plan.outH, steps: medium ? 14 : state.gen.steps || 23, medium, isOpus: !!gen.lastSubscription?.isOpus, strength: state.settings.enhance.strength, upscaledEnhance: plan.max, v5: plan.model.family === 'v5' });
     const v5Usage = plan.model.caps.opusUsageLimit && gen.lastSubscription?.isOpus && est.free;
     enhanceCost.textContent = v5Usage ? ' · V5 allowance' : est.total ? ` · ${est.total} Anlas` : ' · free';
     enhanceBtn.title = `Enhance with ${plan.model.short} ${medium ? 'Medium' : 'High'} · strength ${state.settings.enhance.strength} · noise ${state.settings.enhance.noise} · ${plan.max ? 'Max (always costs Anlas)' : state.settings.enhance.scale + '×'} → ${plan.outW}×${plan.outH} · ≈${est.total} Anlas (estimate)`;
