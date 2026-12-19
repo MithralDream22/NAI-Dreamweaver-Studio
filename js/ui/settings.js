@@ -102,7 +102,8 @@ export function openSettings() {
         h('button.btn.small.danger', { on: { click: async () => { if (await confirmDialog('Delete all history images (favourites too)?', 'Delete all', true)) { await db.clearStore('images'); location.reload(); } } } }, 'Clear history'))),
     sec('About',
       h('p.small', 'NAI Dreamweaver Studio is free and open-source software (GPL-3.0). Not affiliated with NovelAI / Anlatan. Built on NAIWeaver (MIT) and NovelAI Creative Studio; tag data from Danbooru and e621. See README for credits.'),
-      h('p.small.muted', 'Everything stays in this browser: your key, images, stamps and settings.')),
+      h('p.small.muted', 'Everything stays in this browser: your key, images, stamps and settings.'),
+      window.desktop?.openLog ? h('div.row', h('button.btn.small', { title: 'Shows the app’s log file (errors, crashes and a short line per generation — no prompts, no key)', on: { click: () => window.desktop.openLog() } }, '📄 Open log'), h('span.small.muted', 'Errors and crashes are written there.')) : null),
   );
   modal('Settings', body);
 }

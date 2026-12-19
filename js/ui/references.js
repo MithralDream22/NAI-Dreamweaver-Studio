@@ -4,7 +4,7 @@
 import { h, clear, clamp, pickFiles, toast, promptDialog, uid, modal, popupMenu, confirmDialog, base64ToBlob } from '../util.js';
 import { state, events, touchGen } from '../state.js';
 import { modelByKey } from '../api/models.js';
-import { addAsset, getAsset } from '../generate.js';
+import { addAsset, getAsset, inpaintingNow } from '../generate.js';
 import * as db from '../db.js';
 import { dropZone, slider, select, switchEl } from './widgets.js';
 
@@ -236,7 +236,8 @@ export function vibesPanel(sectionEl) {
     const refsOn = state.gen.refs.some((r) => r.enabled) && model.caps.characterReference;
     note.textContent = !model.caps.vibeTransfer
       ? `${model.short} has no Vibe Transfer. Your vibes are kept and used again on V4.5 / V4.`
-      : refsOn ? 'Precise Reference is active, so vibes are not sent (NovelAI does not allow both).' : '';
+      : refsOn ? 'Precise Reference is active, so vibes are not sent (NovelAI does not allow both).'
+      : inpaintingNow() ? 'Inpainting: vibes are not sent (NovelAI’s inpainting takes no Vibe Transfer). They are used again for normal generations.' : '';
     note.classList.toggle('hidden', !note.textContent);
     clear(grid);
     for (const v of state.gen.vibes) {
@@ -255,6 +256,7 @@ export function vibesPanel(sectionEl) {
     sectionEl.setCount?.(state.gen.vibes.filter((v) => v.enabled).length || '');
   }
   events.on('gen', (p) => { if (p.modelKey || p.refs || p.reload) render(); });
+  events.on('inpaintContext', () => render());
   events.on('addVibeBlob', (b) => { add([b]); sectionEl.classList.remove('closed'); });
   refreshSaved();
   return root;

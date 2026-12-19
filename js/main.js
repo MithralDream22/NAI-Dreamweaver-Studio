@@ -50,7 +50,15 @@ else events.emit('subscription', null);
 setInterval(() => { if (state.settings.apiKey && document.visibilityState === 'visible') gen.refreshSubscription(); }, 5 * 60 * 1000);
 
 addEventListener('beforeunload', saveAll);
-addEventListener('unhandledrejection', (e) => { console.error(e.reason); toast(String(e.reason?.message || e.reason), { kind: 'error' }); });
+addEventListener('unhandledrejection', (e) => { console.error('Unhandled:', e.reason?.stack || e.reason); toast(String(e.reason?.message || e.reason), { kind: 'error' }); });
+addEventListener('error', (e) => { if (e.error) console.error('Uncaught:', e.error.stack || e.message); });
+
+// desktop app: the window came back after a crash — say so, and where the log is
+window.desktop?.lastCrash?.().then((c) => {
+  if (!c) return;
+  const what = c.gpu ? 'The graphics process crashed' : `The window crashed (${c.reason})`;
+  toast(`${what} and the app was reloaded — unsaved canvas changes are lost. A log of what happened is in Settings → About → Open log; please send it along with what you were doing.`, { kind: 'error', ms: 20000 });
+}).catch(() => {});
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -12,4 +12,8 @@ contextBridge.exposeInMainWorld('desktop', {
   resetDownloadDir: () => ipcRenderer.invoke('reset-download-dir'),
   /** Native "open file" dialog; resolves {name, data: Uint8Array} or null. */
   openFile: (extensions) => ipcRenderer.invoke('open-file', { extensions }),
+  /** Diagnostics: a line in the app log, the last crash (once), show the log file. */
+  log: (msg) => ipcRenderer.invoke('log', msg),
+  lastCrash: () => ipcRenderer.invoke('last-crash'),
+  openLog: () => ipcRenderer.invoke('open-log'),
 });

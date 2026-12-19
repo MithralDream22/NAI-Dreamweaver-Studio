@@ -263,6 +263,8 @@ export function activeCharacters(g = state.gen, resolved = null) {
 
 /** Does this model take Precise Reference while inpainting? V5 inpainting doesn't (yet): by default
  *  references are left out there; Settings can send them anyway once NovelAI supports it. */
+/** Are we inpainting right now (canvas mask or sidebar base with a mask)? */
+export const inpaintingNow = () => inpaintNow();
 export const refsWhileInpainting = (model) => model.caps.characterReferenceInfill || (model.family === 'v5' && !state.settings.v5InpaintIgnoreRefs);
 /** Will Precise References be sent with the next generation? */
 export function prActive(g = state.gen, model = modelByKey(g.modelKey), inpaint = inpaintNow()) {
@@ -330,7 +332,7 @@ export function sidebarPlan() {
 
 // ------------------------------------------------------------------ running
 
-let running = null;
+let running = null, vibeNoteShown = false;
 export let lastSubscription = null;
 export const isRunning = () => !!running;
 
@@ -413,9 +415,18 @@ export async function generate(opts = {}) {
     };
     job.director = action === 'infill' && !refsWhileInpainting(model) ? null : await directorPayload(model);
     if (job.director && action === 'infill') job.refsInfill = true;
-    if (!job.director) job.vibes = await vibePayload(model, ac.signal);
+    // NovelAI's inpainting models take no Vibe Transfer: V4 answers "image must be a png, jpeg or webp"
+    if (!job.director && action !== 'infill') job.vibes = await vibePayload(model, ac.signal);
+    else if (action === 'infill' && model.caps.vibeTransfer && g.vibes.some((v) => v.enabled) && !vibeNoteShown) {
+      vibeNoteShown = true;
+      toast('Vibes are left out while inpainting — NovelAI’s inpainting doesn’t take Vibe Transfer.', { ms: 5000 });
+    }
     const body = buildBody(job);
+    const pa = body.parameters;
+    const trail = `${body.model} ${action} ${pa.width}x${pa.height}${plan ? ` focus ${plan.rect.w}x${plan.rect.h} of ${fullCanvas.width}x${fullCanvas.height}` : ''} vibes ${pa.reference_image_multiple?.length || 0} refs ${pa.director_reference_images?.length || 0} steps ${pa.steps}`;
+    window.desktop?.log?.('request ' + trail);
     let blob = await nai.generateImage(body, ac.signal);
+    window.desktop?.log?.(`result ${blob.type} ${blob.size} bytes`);
     let region = null;
     if (plan) {
       const out = stitchBack(plan, fullCanvas, await blobToCanvas(blob), quantMask);
@@ -436,7 +447,7 @@ export async function generate(opts = {}) {
     return rec;
   } catch (e) {
     if (e.name === 'AbortError') toast('Generation cancelled.');
-    else { console.error(e); toast(e.message || String(e), { kind: 'error' }); }
+    else { console.error('Generation failed:', e.stack || e); toast(e.message || String(e), { kind: 'error' }); }
     return null;
   } finally {
     running = null;

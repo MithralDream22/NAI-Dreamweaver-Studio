@@ -32,6 +32,21 @@ function saveState(win) {
 const prefs = { lastDir: null, downloadDir: null };
 function savePrefs() { try { const st = loadState(); fs.writeFileSync(stateFile(), JSON.stringify({ ...st, lastDir: prefs.lastDir, downloadDir: prefs.downloadDir })); } catch { /* ignore */ } }
 
+// ------------------------------------------------------------------ log (crashes, errors, generation timeline)
+const logFile = () => path.join(app.getPath('userData'), 'dreamweaver.log');
+function log(...parts) {
+  try {
+    const f = logFile();
+    try { if (fs.statSync(f).size > 1_000_000) fs.renameSync(f, f + '.old'); } catch { /* no log yet */ }
+    fs.appendFileSync(f, `[${new Date().toISOString()}] ${parts.join(' ')}\n`);
+  } catch { /* ignore */ }
+}
+let lastCrash = null;
+app.on('child-process-gone', (_e, d) => { log('child process gone:', d.type, d.reason, 'exit', d.exitCode, d.name || ''); if (d.type === 'GPU') lastCrash = lastCrash || { reason: 'GPU process ' + d.reason, at: Date.now(), gpu: true }; });
+ipcMain.handle('last-crash', () => { const c = lastCrash; lastCrash = null; return c ? { ...c, log: logFile() } : null; });
+ipcMain.handle('log', (_e, msg) => log('app:', String(msg).slice(0, 2000)));
+ipcMain.handle('open-log', () => { log('log opened'); return shell.showItemInFolder(logFile()); });
+
 let win = null;
 function createWindow() {
   const st = loadState();
@@ -63,6 +78,22 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith('app://')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); }
   });
+
+  // keep a trail of what went wrong, and come back by itself if the page crashes (blank window)
+  win.webContents.on('console-message', (e, ...old) => {
+    const level = e.level ?? old[0], msg = e.message ?? old[1];
+    if (level === 'error' || level === 'warning' || level === 3 || level === 2) log('renderer', level, msg, `(${e.sourceId ?? old[3] ?? ''}:${e.lineNumber ?? old[2] ?? ''})`);
+  });
+  win.webContents.on('render-process-gone', (_e, d) => {
+    log('RENDERER GONE:', d.reason, 'exit', d.exitCode);
+    if (d.reason === 'clean-exit') return;
+    lastCrash = { reason: d.reason, exitCode: d.exitCode, at: Date.now() };
+    setTimeout(() => { if (!win.isDestroyed()) win.webContents.reload(); }, 300);
+  });
+  win.webContents.on('unresponsive', () => log('renderer unresponsive'));
+  win.webContents.on('responsive', () => log('renderer responsive again'));
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => log('load failed:', code, desc, url));
+  log('start', app.getVersion(), process.versions.electron, process.platform);
 
   win.loadURL('app://studio/index.html');
 }

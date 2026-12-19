@@ -1001,6 +1001,7 @@ async function runGenerate() {
   if (!rec) return;
   events.emit('show', rec);
   const res = await blobToCanvas(rec.blob);
+  window.desktop?.log?.(`canvas: placing ${res.width}x${res.height} into ${E.doc.w}x${E.doc.h}, ${E.doc.layers.length} layers`);
   if (res.width !== E.doc.w || res.height !== E.doc.h) {
     const prev = E.doc;
     E.doc = newDoc(res, null);
@@ -1024,6 +1025,7 @@ async function runGenerate() {
   }
   E.sourceId = rec.id; E.meta = rec.meta;
   E.maskChanged(); E.changed(); E.emit('doc'); E.emit('layers'); E.refreshPanel();
+  window.desktop?.log?.('canvas: result placed');
   toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge puts the visible one into the picture.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
 }
 E.generate = runGenerate;
