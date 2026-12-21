@@ -161,6 +161,46 @@ ipcMain.handle('open-file', async (_e, { extensions }) => {
   return { name: path.basename(f), data: await fs.promises.readFile(f) };
 });
 
+// ------------------------------------------------------------------ AI Atelier link
+// AI Atelier (the image library) writes link.json into its data folder while it runs: port + token.
+// Dreamweaver asks it for its projects and tells it how to tag the images you download.
+function atelierDataDir() {
+  if (process.env.ATELIER_DATA) return process.env.ATELIER_DATA;
+  if (process.platform === 'win32') return path.join(process.env.APPDATA || app.getPath('appData'), 'AI Atelier');
+  if (process.platform === 'darwin') return path.join(app.getPath('home'), 'Library', 'Application Support', 'AI Atelier');
+  return path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'ai-atelier');
+}
+function atelierLink() {
+  try {
+    const l = JSON.parse(fs.readFileSync(path.join(atelierDataDir(), 'link.json'), 'utf8'));
+    return l && l.port && l.token ? l : null;
+  } catch { return null; }
+}
+function atelierRequest(method, route, body) {
+  const l = atelierLink();
+  if (!l) return Promise.resolve({ running: false });
+  return new Promise((resolve) => {
+    const data = body ? Buffer.from(JSON.stringify(body)) : null;
+    const req = require('node:http').request({
+      host: '127.0.0.1', port: l.port, path: '/api/link/' + route, method, timeout: 4000,
+      headers: { 'X-Atelier-Token': l.token, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) },
+    }, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { buf += d; });
+      res.on('end', () => { try { resolve({ running: true, status: res.statusCode, ...JSON.parse(buf) }); } catch { resolve({ running: true, status: res.statusCode, error: 'bad answer' }); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', (e) => resolve({ running: false, error: e.message }));   // link.json left over, or not answering
+    if (data) req.write(data);
+    req.end();
+  });
+}
+ipcMain.handle('atelier', (_e, { method = 'GET', route, body }) => {
+  if (!/^[a-z/0-9?=&._-]+$/i.test(route || '')) return { running: false, error: 'bad route' };
+  return atelierRequest(method, route, body);
+});
+
 // ------------------------------------------------------------------ startup
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });

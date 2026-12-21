@@ -16,4 +16,6 @@ contextBridge.exposeInMainWorld('desktop', {
   log: (msg) => ipcRenderer.invoke('log', msg),
   lastCrash: () => ipcRenderer.invoke('last-crash'),
   openLog: () => ipcRenderer.invoke('open-log'),
+  /** AI Atelier link: atelier('GET', 'info') / atelier('POST', 'tag', {...}) → {running, ...answer}. */
+  atelier: (method, route, body) => ipcRenderer.invoke('atelier', { method, route, body }),
 });

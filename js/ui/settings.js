@@ -23,7 +23,9 @@ function downloadsSection() {
       window.desktop ? h('button.btn.small', { on: { click: () => window.desktop.openImagesFolder() } }, '📂 Open') : null),
     h('p.small.muted', 'Every ⬇️ download, export and project save goes straight into this folder; existing files are never overwritten.' + (window.desktop ? '' : ' In the browser, Chrome and Edge may ask once per session to allow writing there.')),
     switchEl('Ask where to save each time', s.askWhereToSave, (v) => setSettings({ askWhereToSave: v })),
-    switchEl('Also save every new image automatically', s.autoDownload, (v) => setSettings({ autoDownload: v })));
+    switchEl('Also save every new image automatically', s.autoDownload, (v) => setSettings({ autoDownload: v })),
+    switchEl('Ask for an AI Atelier status & project when downloading', s.askDownloadTags !== false, (v) => setSettings({ askDownloadTags: v }), 'Off: ⬇️ uses the status and projects chosen last time without asking. Automatic saves never get tags.'),
+    h('p.small.muted', 'The status, ★ and projects go into the PNG, so AI Atelier sorts the image as soon as it sees it' + (window.desktop ? ' — and right away when it is running.' : '.')));
 }
 
 export function openSettings() {

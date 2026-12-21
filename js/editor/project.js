@@ -4,6 +4,7 @@
 // mask as a channel. Dreamweaver's own data (text / bubble / shape settings, object transforms and the
 // original pixels of pasted images) rides along in XCF parasites, which GIMP keeps when it re-saves.
 
+import * as atelier from '../atelier.js';
 import { h, toast, makeCanvas, canvasToBlob, blobToCanvas, downloadBlob, modal, uid } from '../util.js';
 import { slider, seg } from '../ui/widgets.js';
 import { writeXcf, readXcf } from '../xcf.js';
@@ -127,18 +128,23 @@ export function openExportDialog(E, baseName) {
     if (cfg.format === 'jpeg') { const f = makeCanvas(c.width, c.height), fx = f.getContext('2d'); fx.fillStyle = '#fff'; fx.fillRect(0, 0, f.width, f.height); fx.drawImage(c, 0, 0); c = f; }
     const blob = await new Promise((res) => c.toBlob(res, 'image/' + cfg.format, cfg.quality));
     const n = (name.value.trim() || baseName).replace(/\.(png|jpe?g|webp|xcf)$/i, '') + '.' + ext();
-    const r = await downloadBlob(blob, n, { ask });
-    if (r) close();
+    atelier.saveTags(tags);
+    const r = await downloadBlob(await atelier.tagBlob(blob, tags), n, { ask });
+    if (r) { atelier.afterSave(r, tags); close(); }
   }
+  const tags = atelier.lastTags();
+  const tagNote = h('p.small.muted');
+  const tagInfo = () => { tagNote.textContent = cfg.format === 'png' ? '' : 'JPEG and WebP can’t carry the tags inside the file: they only reach AI Atelier while it is running (desktop app).'; };
   const body = h('div.col',
     h('div.row', h('span.small.muted', 'Name'), name),
-    h('div.row', h('span.small.muted', 'Format'), seg([['png', 'PNG'], ['jpeg', 'JPEG'], ['webp', 'WebP']], cfg.format, (v) => { cfg.format = v; save(); sizeInfo(); })),
+    h('div.row', h('span.small.muted', 'Format'), seg([['png', 'PNG'], ['jpeg', 'JPEG'], ['webp', 'WebP']], cfg.format, (v) => { cfg.format = v; save(); sizeInfo(); tagInfo(); })),
     qual,
     h('div.row', h('span.small.muted', 'Size'), seg([[0.5, '50%'], [1, '100%'], [2, '200%']], cfg.scale, (v) => { cfg.scale = +v; save(); sizeInfo(); })),
     info,
+    h('details.at-export', { open: atelier.hasTags(tags) }, h('summary', '🗂️ AI Atelier: status & projects'), atelier.tagPicker(tags), tagNote),
     h('div.row', h('span.grow'),
       h('button.btn', { on: { click: () => run(true) } }, 'Export as…'),
       h('button.btn.primary', { on: { click: () => run(false) } }, '⬇️ Export')));
-  sizeInfo();
+  sizeInfo(); tagInfo();
   const { close } = modal('Export image', body);
 }

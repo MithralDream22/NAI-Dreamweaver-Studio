@@ -20,7 +20,7 @@ const settings = {
   // canvas
   touchMode: null, wheelZoom: true,   // touchMode: 'auto' | 'pan' | 'paint' (null: from the old penOnly switch)
   // generation
-  autoDownload: false, askWhereToSave: false, v5InpaintIgnoreRefs: true, keepMaskAfterInpaint: false, historyLimit: 1500,
+  autoDownload: false, askWhereToSave: false, askDownloadTags: true, v5InpaintIgnoreRefs: true, keepMaskAfterInpaint: false, historyLimit: 1500,
   layoutHistoryRight: true,
 };
 

@@ -187,6 +187,20 @@ Navigation: wheel zooms (or Ctrl+wheel if you turn that off), middle mouse or Sp
 
 Settings → **Downloads** sets the folder every ⬇️ download, export and project save goes into, without asking. In the desktop app that is a real folder of your choice (default `~/Pictures/NAI Dreamweaver Studio`); in Chrome / Edge the web version can write into a chosen folder too (the browser may ask once per session for permission), other browsers use their own download folder. Existing files are never overwritten (`name (2).png`). "Ask where to save each time" brings the save dialog back; "Also save every new image automatically" saves each generation there as well.
 
+### Sorting downloads into AI Atelier
+
+[AI Atelier](https://github.com/MithralDream22/ai-atelier) is the companion image library. When you click ⬇️, a small box asks how AI Atelier should file the image:
+- **Status:** Unsorted, Candidate, Final · pre-upscale, Final · upscaled or Rejected.
+- **★ Favourite.** It starts switched on for images you starred in the history.
+- **Projects:** pick any of AI Atelier's projects, or type a new name.
+
+The canvas's **Export image** dialog has the same options.
+
+- **How it gets there:** the choice is written into the PNG, so AI Atelier files the image as soon as it indexes it, even if it wasn't running when you downloaded. With the desktop app and AI Atelier running, Dreamweaver also tells it directly and shows its current projects.
+- **Folder not in the library:** if the download folder isn't in AI Atelier's library yet, a notice offers to add it.
+- **JPEG and WebP exports** can't carry the choice inside the file, so they only reach AI Atelier while it is running.
+- **Skipping the box:** switch off **Ask every time** in the box, or in Settings → Downloads. ⬇️ then reuses your last choice without asking. Automatic saves are never tagged.
+
 ### Extend / crop (⤢)
 
 Fit an image into one of NovelAI's sizes — by default the free **832×1216**, **1216×832** and **1024×1024** shapes, or any other NovelAI size — by **extending** it, **cropping** it, or both:
@@ -262,6 +276,7 @@ js/regions.js         Focus area (Re-Stitcher): box planning, NovelAI shapes, st
 js/tooltips.js        App tooltips placed beside their controls
 js/xcf.js             GIMP XCF reader / writer (layers, channels, parasites; RLE / zlib tiles)
 js/downloads.js       download folder (desktop folder / File System Access) and saving
+js/atelier.js         AI Atelier link: status / ★ / projects for downloads (PNG chunk + local API)
 js/chunkEngine.js     styles and wildcards applied at generation time
 js/api/               NovelAI client, model table, request builder
 js/ui/                sidebar, prompt editor, characters & interactions, positions view, references, stage & history,

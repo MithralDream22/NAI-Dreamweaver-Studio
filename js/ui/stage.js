@@ -1,5 +1,6 @@
 // Centre stage (image viewer + actions) and the history column.
 
+import { downloadTagged } from '../atelier.js';
 import { h, clear, toast, popupMenu, modal, downloadBlob, blobToCanvas, canvasToBlob, confirmDialog, pickFiles, bus, clamp, isTyping } from '../util.js';
 import { state, events, setGen, setSettings } from '../state.js';
 import * as db from '../db.js';
@@ -133,7 +134,7 @@ export function buildStage(stageEl, historyEl) {
       h('button.icon-btn', { title: 'More', on: { click: (e) => moreMenu(e.currentTarget) } }, '⋯')),
     h('div.group',
       favBtn,
-      h('button.icon-btn', { title: 'Download PNG', on: { click: () => current && downloadBlob(current.blob, gen.fileName(current)) } }, '⬇️'),
+      h('button.icon-btn', { title: 'Download PNG — with a status and projects for AI Atelier', on: { click: (e) => current && downloadTagged(current.blob, gen.fileName(current), { anchor: e.currentTarget, fav: current.fav }) } }, '⬇️'),
       h('button.icon-btn', { title: 'Copy image to clipboard', on: { click: () => copyImage() } }, '⧉'),
       h('button.icon-btn', { title: 'Delete', on: { click: () => removeCurrent() } }, '🗑️')));
   stageEl.append(top, viewer, bar);
@@ -338,7 +339,7 @@ export function buildStage(stageEl, historyEl) {
         { label: '🎨 Open in canvas', fn: editCurrent },
         { label: '⤢ Extend / crop canvas', fn: extendCurrent },
         { label: '♻️ Reuse settings', fn: () => reuse(true) },
-        { label: '⬇️ Download', fn: () => downloadBlob(rec.blob, gen.fileName(rec)) },
+        { label: '⬇️ Download…', fn: () => downloadTagged(rec.blob, gen.fileName(rec), { anchor: el, fav: rec.fav }) },
         { sep: true },
         { label: '🗑️ Delete', danger: true, fn: removeCurrent },
       ]);

@@ -629,3 +629,20 @@ kbd.big { font-size: 15px; padding: 2px 8px; }
 .micro-table th, .micro-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
 .micro-table tbody tr { cursor: pointer; }
 .micro-table tbody tr:hover { background: var(--field); }
+
+/* ---------------------------------------------------------------- AI Atelier tags on download */
+.popover.at-popover { width: min(460px, calc(100vw - 16px)); max-width: none; }
+.at-pop { gap: 10px; }
+.at-title { font-weight: 600; }
+.at-pick { display: flex; flex-direction: column; gap: 8px; }
+.at-row { display: flex; gap: 10px; align-items: flex-start; }
+.at-row > .small.muted:first-child { width: 64px; flex: none; padding-top: 6px; }
+.at-status { flex-wrap: wrap; }
+.at-projects { display: flex; flex-wrap: wrap; gap: 6px; max-height: 150px; overflow: auto; }
+.at-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--field); color: inherit; cursor: pointer; font-size: 12px; }
+.at-chip i { width: 9px; height: 9px; border-radius: 50%; background: var(--pc); }
+.at-chip.on { border-color: var(--pc); background: color-mix(in srgb, var(--pc) 25%, var(--field)); }
+.at-new { margin-top: 6px; }
+.at-conn.ok { color: var(--ok, #4ade80); }
+.at-export summary { cursor: pointer; padding: 4px 0; }
+.at-export[open] summary { margin-bottom: 8px; }

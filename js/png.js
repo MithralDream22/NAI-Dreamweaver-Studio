@@ -52,8 +52,9 @@ export async function readPngText(blob) {
   return out;
 }
 
-/** Adds/replaces text chunks (written as iTXt, uncompressed, UTF-8). */
-export async function writePngText(blob, entries) {
+/** Adds/replaces text chunks (written as iTXt, uncompressed, UTF-8). early: put them right after the
+ *  header instead of at the end (readers that stop at the image data, like AI Atelier, still see them). */
+export async function writePngText(blob, entries, { early = false } = {}) {
   const u8 = new Uint8Array(await blob.arrayBuffer());
   if (!isPng(u8)) return blob;
   const dv = new DataView(u8.buffer);
@@ -65,11 +66,13 @@ export async function writePngText(blob, entries) {
     const len = dv.getUint32(p);
     const type = String.fromCharCode(u8[p + 4], u8[p + 5], u8[p + 6], u8[p + 7]);
     const chunk = u8.subarray(p, p + 12 + len);
+    const mine = () => Object.entries(entries).filter(([, v]) => v != null).map(([k, v]) => makeChunk('iTXt', concat(latin(k), [0, 0, 0, 0, 0], new TextEncoder().encode(String(v)))));
     if (type === 'IEND') {
-      for (const [k, v] of Object.entries(entries)) parts.push(makeChunk('iTXt', concat(latin(k), [0, 0, 0, 0, 0], new TextEncoder().encode(String(v)))));
+      if (!early) parts.push(...mine());
       parts.push(chunk);
       break;
     }
+    if (early && type === 'IHDR') { parts.push(chunk, ...mine()); p += 12 + len; continue; }
     if (type === 'tEXt' || type === 'iTXt') {
       const data = u8.subarray(p + 8, p + 8 + len);
       const key = dec.decode(data.subarray(0, data.indexOf(0)));
