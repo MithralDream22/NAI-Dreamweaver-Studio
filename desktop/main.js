@@ -161,6 +161,18 @@ ipcMain.handle('open-file', async (_e, { extensions }) => {
   return { name: path.basename(f), data: await fs.promises.readFile(f) };
 });
 
+// ------------------------------------------------------------------ memory (the history is culled when it runs low)
+/** Free system memory (MB, what Linux calls "available") and the window's own memory use (MB). */
+ipcMain.handle('memory-info', (e) => {
+  let availMB = require('node:os').freemem() / 1048576;
+  if (process.platform === 'linux') {
+    try { const m = /MemAvailable:\s+(\d+)/.exec(fs.readFileSync('/proc/meminfo', 'utf8')); if (m) availMB = +m[1] / 1024; } catch { /* keep freemem */ }
+  }
+  const pid = e.sender.getOSProcessId();
+  const me = app.getAppMetrics().find((p) => p.pid === pid);
+  return { availMB: Math.round(availMB), totalMB: Math.round(require('node:os').totalmem() / 1048576), rendererMB: me ? Math.round(me.memory.workingSetSize / 1024) : null };
+});
+
 // ------------------------------------------------------------------ AI Atelier link
 // AI Atelier (the image library) writes link.json into its data folder while it runs: port + token.
 // Dreamweaver asks it for its projects and tells it how to tag the images you download.

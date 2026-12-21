@@ -646,3 +646,4 @@ kbd.big { font-size: 15px; padding: 2px 8px; }
 .at-conn.ok { color: var(--ok, #4ade80); }
 .at-export summary { cursor: pointer; padding: 4px 0; }
 .at-export[open] summary { margin-bottom: 8px; }
+.hist-item .hist-saved { position: absolute; bottom: 3px; right: 4px; font-size: 12px; line-height: 1; filter: drop-shadow(0 1px 2px #000); pointer-events: none; }

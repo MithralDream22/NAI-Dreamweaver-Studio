@@ -57,6 +57,8 @@ addEventListener('error', (e) => { if (e.error) console.error('Uncaught:', e.err
 window.desktop?.lastCrash?.().then((c) => {
   if (!c) return;
   const what = c.gpu ? 'The graphics process crashed' : `The window crashed (${c.reason})`;
+  // ran out of memory: make room in the history right away, so it doesn't happen again on the next image
+  if (c.reason === 'oom') setTimeout(() => gen.cullHistory('memory').catch(() => {}), 1500);
   toast(`${what} and the app was reloaded — unsaved canvas changes are lost. A log of what happened is in Settings → About → Open log; please send it along with what you were doing.`, { kind: 'error', ms: 20000 });
 }).catch(() => {});
 

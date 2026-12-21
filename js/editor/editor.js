@@ -992,8 +992,11 @@ async function runGenerate() {
   if (gen.isRunning()) return;
   flushCoalesce();
   E.tool?.beforeGenerate?.();
-  const source = flatten();
   const mask = gen.maskHasContent(E.doc.mask) ? E.doc.mask : null;
+  // Inpainting starts from the picture underneath the 🎭 result groups: they are switched off while the
+  // image for the job is made, then back on — so a low strength builds on the base image, not on the
+  // last attempt. (A result you want to keep: ⤓ Merge turns it into a normal layer first.)
+  const source = mask ? withInpaintGroupsOff(() => flatten()) : flatten();
   const area = areaOf(E.doc);
   const region = area.mode !== 'whole' ? { mode: area.mode, rect: area.rect } : null;
   const rec = await gen.generate({ canvas: source, mask, region, action: mask ? 'infill' : 'img2img', kind: mask ? 'infill' : 'img2img' });
@@ -1026,9 +1029,17 @@ async function runGenerate() {
   E.sourceId = rec.id; E.meta = rec.meta;
   E.maskChanged(); E.changed(); E.emit('doc'); E.emit('layers'); E.refreshPanel();
   window.desktop?.log?.('canvas: result placed');
-  toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge puts the visible one into the picture.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
+  toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge turns the visible one into a normal layer.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
 }
 E.generate = runGenerate;
+
+/** Runs fn with every inpaint results group switched off, then restores their visibility. */
+function withInpaintGroupsOff(fn) {
+  const off = (E.doc.groups || []).filter((g) => g.kind === 'inpaint' && g.visible !== false);
+  for (const g of off) g.visible = false;
+  try { return fn(); } finally { for (const g of off) g.visible = true; }
+}
+E.withInpaintGroupsOff = withInpaintGroupsOff;
 
 /** Cut an inpaint result to the mask blocks that were sent (in generation pixels: 8×8 blocks). */
 function clipToChanged(cv, mask, rec) {
@@ -1062,7 +1073,7 @@ function inpaintSignature(area) {
   return JSON.stringify([area.mode, area.mode === 'whole' ? null : area.rect, g.prompt, g.uc, g.characters.map((c) => [c.enabled, c.prompt, c.uc])]);
 }
 /**
- * Inpaint results collect in one 🎭 group at the top of the stack: only the newest is shown (the others
+ * Inpaint results collect in one 🎭 group right above the background layer: only the newest is shown (the others
  * stay to compare), numbered #1, #2… — the count restarts when the area or the prompt changes.
  */
 function addInpaintResult(L, sig) {
@@ -1080,10 +1091,20 @@ function addInpaintResult(L, sig) {
     L.group = g.id;
     for (const m of E.members(g.id)) m.visible = false;   // only the new result is shown
     const mem = E.members(g.id);
-    const at = mem.length ? E.doc.layers.indexOf(mem[mem.length - 1]) + 1 : E.doc.layers.length;
-    E.doc.layers.splice(at, 0, L);
+    E.doc.layers.splice(mem.length ? E.doc.layers.indexOf(mem[mem.length - 1]) + 1 : aboveBackground(), 0, L);
     E.doc.activeId = L.id; E.doc.activeGroup = null;
   });
+}
+/** Where a new inpaint results group goes: right above the background (the bottom layer, or the whole
+ *  group the bottom layer belongs to), not on top of the stack. */
+function aboveBackground() {
+  const A = E.doc.layers;
+  if (!A.length) return 0;
+  const g = E.groupOf(A[0]);
+  if (!g) return 1;
+  let i = 0;
+  while (i < A.length && A[i].group === g.id) i++;
+  return i;
 }
 E.addInpaintResult = addInpaintResult;
 E.inpaintSignature = inpaintSignature;

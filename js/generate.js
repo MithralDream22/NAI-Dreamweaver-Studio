@@ -554,13 +554,69 @@ export async function directorTool(blob, reqType, extra = {}) {
 // ------------------------------------------------------------------ history
 
 export async function saveResult(blob, meta) {
+  await guardMemory();
   const c = await blobToCanvas(blob);
   const rec = { id: uid(), created: Date.now(), blob, thumb: await thumbBlob(c, 320), w: c.width, h: c.height, meta, fav: false };
-  await db.put('images', rec);
+  c.width = c.height = 0;   // let the decoded pixels go right away
+  try { await db.put('images', rec); }
+  catch (e) {
+    // the disk store is full: make room, then try once more
+    if (e?.name !== 'QuotaExceededError') throw e;
+    if (!(await cullHistory('storage'))) throw e;
+    await db.put('images', rec);
+  }
   bus.emit('history:add', rec);
-  if (state.settings.autoDownload) downloadBlob(blob, fileName(rec), { auto: true });
+  if (state.settings.autoDownload) downloadBlob(blob, fileName(rec), { auto: true }).then((path) => { if (path) markDownloaded(rec); });
   trimHistory();
   return rec;
+}
+
+/** Remember that an image of the history was saved to disk (💾 in the history). */
+export async function markDownloaded(rec) {
+  if (!rec || rec.downloaded) return;
+  rec.downloaded = Date.now();
+  await db.put('images', rec).catch(() => {});
+  bus.emit('history:changed', rec);
+}
+
+// ------------------------------------------------------------------ low memory
+// Many large images in the history can fill the memory of the window (or the disk store) until the app
+// crashes. Before each new image the memory is checked; when it runs low, the oldest images that aren't
+// favourites are removed from the history and a toast says so.
+const MIN_FREE_MB = 600, MAX_RENDERER_MB = 3500, KEEP_AT_LEAST = 50;
+let lastCull = 0;
+
+/** Why memory is low right now ('memory' / 'storage'), or null. */
+export async function memoryPressure() {
+  const pm = performance.memory;
+  if (pm?.jsHeapSizeLimit && pm.usedJSHeapSize > pm.jsHeapSizeLimit * 0.8) return 'memory';
+  if (window.desktop?.memoryInfo) {
+    const m = await window.desktop.memoryInfo().catch(() => null);
+    if (m && (m.availMB < MIN_FREE_MB || (m.rendererMB && m.rendererMB > MAX_RENDERER_MB))) return 'memory';
+  }
+  try { const est = await navigator.storage?.estimate?.(); if (est?.quota && est.usage > est.quota * 0.9) return 'storage'; } catch { /* unknown */ }
+  return null;
+}
+async function guardMemory() {
+  if (Date.now() - lastCull < 60_000) return;   // give the last cull time to free things
+  const why = await memoryPressure().catch(() => null);
+  if (why) await cullHistory(why);
+}
+
+/** Removes the oldest non-favourite images (about a tenth of the history, at least 25). Returns the count. */
+export async function cullHistory(why = 'memory') {
+  lastCull = Date.now();
+  const list = await db.listByCreated('images', 100000);
+  const loose = list.filter((r) => !r.fav);
+  const n = Math.min(Math.max(25, Math.ceil(loose.length / 10)), loose.length - KEEP_AT_LEAST);
+  if (n <= 0) return 0;
+  const gone = loose.slice(-n);   // newest first, so the end is the oldest
+  for (const r of gone) await db.del('images', r.id).catch(() => {});
+  bus.emit('history:removed', gone.map((r) => r.id));
+  window.desktop?.log?.(`history culled: ${n} images (${why} low), ${list.length - n} left`);
+  const saved = gone.filter((r) => r.downloaded).length;
+  toast(`${why === 'storage' ? 'Storage' : 'Memory'} was running low, so the ${n} oldest images were removed from the history${saved ? ` (${saved === n ? 'all' : saved} already saved to disk 💾)` : ''}. Favourites are kept.`, { ms: 8000 });
+  return n;
 }
 
 export async function importImage(file) {
@@ -616,5 +672,7 @@ export function fileName(rec) {
 async function trimHistory() {
   const lim = state.settings.historyLimit || 1500;
   const list = await db.listByCreated('images', lim + 50);
-  for (const r of list.slice(lim)) if (!r.fav) await db.del('images', r.id);
+  const gone = list.slice(lim).filter((r) => !r.fav);
+  for (const r of gone) await db.del('images', r.id);
+  if (gone.length) bus.emit('history:removed', gone.map((r) => r.id));
 }

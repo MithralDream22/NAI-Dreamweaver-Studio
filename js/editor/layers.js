@@ -176,25 +176,29 @@ export const layerCmd = {
       E.doc.activeGroup = null; E.doc.activeId = m.id;
     });
   },
-  /** Inpaint results: the visible results are merged into the layer under the group, then the group goes. */
+  /** Inpaint results: the visible results become one standalone layer in the group's place, then the
+   *  group goes. The layers underneath stay untouched. */
   inpaintMerge(gid) {
     const g = E.group(gid); if (!g) return;
     const mem = E.members(gid);
-    const vis = mem.filter((l) => l.visible);
-    const i0 = E.doc.layers.indexOf(mem[0]);
-    const below = E.doc.layers[i0 - 1];
+    const vis = g.visible !== false ? mem.filter((l) => l.visible) : [];
+    const name = vis.length === 1 ? vis[0].name : vis.length ? `Inpaint ${vis.map((l) => l.name.replace(/^Inpaint /, '')).join(' + ')}` : '';
     E.layersChange('Merge inpaint results', () => {
-      const m = newRasterLayer(E.doc.w, E.doc.h, below?.name || 'Background');
-      const x = m.canvas.getContext('2d');
-      if (below) { x.drawImage(renderLayer(below), 0, 0); Object.assign(m, { visible: below.visible, opacity: below.opacity, blend: below.blend, lockAlpha: below.lockAlpha, group: below.group }); }
-      if (g.visible !== false && vis.length) { const t = makeCanvas(E.doc.w, E.doc.h); drawStack(t.getContext('2d'), { only: vis.map((l) => l.id) }); x.drawImage(t, 0, 0); }
-      E.doc.layers = E.doc.layers.filter((l) => l.group !== gid && l !== below);
-      E.doc.layers.splice(below ? i0 - 1 : 0, 0, m);
+      const i0 = E.doc.layers.indexOf(mem[0]);
+      E.doc.layers = E.doc.layers.filter((l) => l.group !== gid);
       E.doc.groups = E.doc.groups.filter((x2) => x2 !== g);
-      E.doc.activeGroup = null; E.doc.activeId = m.id;
+      E.doc.activeGroup = null;
+      if (vis.length) {
+        const m = newRasterLayer(E.doc.w, E.doc.h, name);
+        const mx = m.canvas.getContext('2d');
+        for (const l of vis) drawObj(mx, l);   // the results themselves; the group's opacity / mode move to the layer
+        m.opacity = g.opacity ?? 1; m.blend = g.blend || 'source-over';
+        E.doc.layers.splice(i0, 0, m);
+        E.doc.activeId = m.id;
+      } else E.doc.activeId = (E.doc.layers[Math.max(0, i0 - 1)] || E.doc.layers[0]).id;
       E.doc.mask.getContext('2d').clearRect(0, 0, E.doc.w, E.doc.h);   // the inpainting is done: clear the mask
     }, { mask: true });
-    toast(vis.length ? `Merged ${vis.length === 1 ? vis[0].name : vis.length + ' results'} into “${below?.name || 'Background'}”.` : 'No result was visible: the group was removed without changes.', { kind: 'ok' });
+    toast(vis.length ? `“${name}” is now a normal layer in place of the group.` : 'No result was visible: the group was removed without changes.', { kind: 'ok' });
   },
   groupMove(gid, dir) {
     const a = E.doc.layers, mem = E.members(gid);
@@ -555,13 +559,13 @@ function groupRow(g) {
     h('button.ly-eye', { title: g.visible === false ? 'Show group' : 'Hide group', on: { click: (e) => { e.stopPropagation(); E.layersChange(g.visible === false ? 'Show group' : 'Hide group', () => { g.visible = g.visible === false; }); } } }, g.visible === false ? '◌' : '👁'),
     h('span.ly-gicon', inp ? '🎭' : '📁'),
     h('div.ly-meta', name, h('span.ly-sub', inp ? `${mem.length} result${mem.length === 1 ? '' : 's'} · ${mem.filter((l) => l.visible).length} shown` : `${mem.length} layer${mem.length === 1 ? '' : 's'}${(g.opacity ?? 1) < 1 ? ` · ${Math.round(g.opacity * 100)}%` : ''}`)),
-    inp ? h('button.btn.small.ly-merge', { title: 'Merge the visible results into the layer below the group, then remove the group', on: { click: (e) => { e.stopPropagation(); layerCmd.inpaintMerge(g.id); } } }, '⤓ Merge') : null,
+    inp ? h('button.btn.small.ly-merge', { title: 'Turn the visible result into a normal layer in place of the group (the layers below stay as they are)', on: { click: (e) => { e.stopPropagation(); layerCmd.inpaintMerge(g.id); } } }, '⤓ Merge') : null,
     h('button.icon-btn.sm', { title: 'Group menu', on: { click: (e) => { e.stopPropagation(); popupMenu(e.currentTarget, [
       { label: '✎ Rename', fn: async () => { const n = await promptDialog('Rename group', g.name); if (n) E.layersChange('Rename group', () => { g.name = n.slice(0, 40); }); } },
       { label: '▲ Move group up', fn: () => layerCmd.groupMove(g.id, 1) },
       { label: '▼ Move group down', fn: () => layerCmd.groupMove(g.id, -1) },
       { sep: true },
-      inp ? { label: '⤓ Merge visible results down', fn: () => layerCmd.inpaintMerge(g.id) } : { label: '⤓ Merge group into one layer', fn: () => layerCmd.groupMerge(g.id) },
+      inp ? { label: '⤓ Visible result → standalone layer', fn: () => layerCmd.inpaintMerge(g.id) } : { label: '⤓ Merge group into one layer', fn: () => layerCmd.groupMerge(g.id) },
       { label: '📂 Ungroup (keep the layers)', fn: () => layerCmd.ungroup(g.id) },
       { label: '🗑 Delete group and its layers', fn: () => layerCmd.groupDelete(g.id) },
     ]); } } }, '⋯'));

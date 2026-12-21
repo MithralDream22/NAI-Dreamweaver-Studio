@@ -134,7 +134,7 @@ export function buildStage(stageEl, historyEl) {
       h('button.icon-btn', { title: 'More', on: { click: (e) => moreMenu(e.currentTarget) } }, '⋯')),
     h('div.group',
       favBtn,
-      h('button.icon-btn', { title: 'Download PNG — with a status and projects for AI Atelier', on: { click: (e) => current && downloadTagged(current.blob, gen.fileName(current), { anchor: e.currentTarget, fav: current.fav }) } }, '⬇️'),
+      h('button.icon-btn', { title: 'Download PNG — with a status and projects for AI Atelier', on: { click: (e) => { const rec = current; if (rec) downloadTagged(rec.blob, gen.fileName(rec), { anchor: e.currentTarget, fav: rec.fav }).then((p) => { if (p) gen.markDownloaded(rec); }); } } }, '⬇️'),
       h('button.icon-btn', { title: 'Copy image to clipboard', on: { click: () => copyImage() } }, '⧉'),
       h('button.icon-btn', { title: 'Delete', on: { click: () => removeCurrent() } }, '🗑️')));
   stageEl.append(top, viewer, bar);
@@ -328,7 +328,8 @@ export function buildStage(stageEl, historyEl) {
   function thumb(rec) {
     if (!urls.has(rec.id)) urls.set(rec.id, URL.createObjectURL(rec.thumb || rec.blob));
     const el = h('div.hist-item' + (current?.id === rec.id ? '.sel' : ''), { dataset: { id: rec.id }, draggable: true, title: kindLabel(rec.meta?.kind) },
-      h('img', { src: urls.get(rec.id), alt: '', loading: 'lazy', style: { aspectRatio: `${rec.w}/${rec.h}` } }), kindIcon(rec.meta?.kind), rec.fav ? h('span.fav', '★') : null);
+      h('img', { src: urls.get(rec.id), alt: '', loading: 'lazy', style: { aspectRatio: `${rec.w}/${rec.h}` } }), kindIcon(rec.meta?.kind), rec.fav ? h('span.fav', '★') : null,
+      rec.downloaded ? h('span.hist-saved', { title: 'Downloaded ' + new Date(rec.downloaded).toLocaleString() }, '💾') : null);
     el.addEventListener('click', () => { show(rec); document.body.classList.remove('hist-open'); });
     el.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-ndws-history', rec.id));
     el.addEventListener('contextmenu', (e) => {
@@ -339,7 +340,7 @@ export function buildStage(stageEl, historyEl) {
         { label: '🎨 Open in canvas', fn: editCurrent },
         { label: '⤢ Extend / crop canvas', fn: extendCurrent },
         { label: '♻️ Reuse settings', fn: () => reuse(true) },
-        { label: '⬇️ Download…', fn: () => downloadTagged(rec.blob, gen.fileName(rec), { anchor: el, fav: rec.fav }) },
+        { label: '⬇️ Download…', fn: () => downloadTagged(rec.blob, gen.fileName(rec), { anchor: el, fav: rec.fav }).then((p) => { if (p) gen.markDownloaded(rec); }) },
         { sep: true },
         { label: '🗑️ Delete', danger: true, fn: removeCurrent },
       ]);
@@ -353,7 +354,27 @@ export function buildStage(stageEl, historyEl) {
     if (!list.length) historyList.append(h('div.small.muted', { style: { padding: '8px', textAlign: 'center' } }, favOnly ? 'No favourites yet.' : 'Your images appear here.'));
   }
   db.listByCreated('images', state.settings.historyLimit || 1500).then((list) => { records = list; renderHistory(); if (list[0]) show(list[0]); });
-  bus.on('history:add', (rec) => { records.unshift(rec); renderHistory(); });
+  // a new image only adds its own thumbnail (rebuilding the whole column each time costs a lot with a long history)
+  bus.on('history:add', (rec) => {
+    records.unshift(rec);
+    if (favOnly && !rec.fav) return;
+    historyList.querySelector(':scope > .small.muted')?.remove();
+    historyList.prepend(thumb(rec));
+  });
+  bus.on('history:changed', (rec) => {
+    const el = historyList.querySelector(`[data-id="${rec.id}"]`);
+    if (el) el.replaceWith(thumb(rec));
+  });
+  bus.on('history:removed', (ids) => {
+    const gone = new Set(ids);
+    records = records.filter((r) => !gone.has(r.id));
+    for (const id of gone) {
+      historyList.querySelector(`[data-id="${id}"]`)?.remove();
+      if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); }
+    }
+    if (current && gone.has(current.id)) show(records[0] || null);
+    if (!historyList.children.length) renderHistory();
+  });
   events.on('show', (rec) => show(rec));
   events.on('running', (on) => busy.classList.toggle('hidden', !on));
   events.on('settings', (p) => { if (p.enhance) updateEnhanceTitle(); });
