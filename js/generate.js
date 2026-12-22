@@ -57,6 +57,38 @@ export function encodeMaskAlpha(mask, w, h) {
   return out;
 }
 
+/**
+ * Soft edge for putting an inpaint result back (like NovelAI's own site does it client-side).
+ * quant = the 8×8 block mask that was sent (alpha 255 = inpainted). Inside the blocks the result is used
+ * fully; from their edge it fades out over about two blocks into the kept picture. There both images show
+ * the same content, so the slight colour shift of NovelAI's re-encoded image blends away instead of
+ * ending in a hard block edge.
+ */
+export function featherInpaint(quant, { grow = 12, soft = 6 } = {}) {
+  const w = quant.width, h = quant.height;
+  const d = makeCanvas(w, h), dx = d.getContext('2d');
+  dx.drawImage(quant, 0, 0);
+  for (const r of [grow / 2, grow]) {
+    const n = r === grow ? 16 : 8;
+    for (let a = 0; a < n; a++) { const t = (a / n) * Math.PI * 2; dx.drawImage(quant, Math.round(Math.cos(t) * r), Math.round(Math.sin(t) * r)); }
+  }
+  const out = makeCanvas(w, h), ox = out.getContext('2d');
+  ox.filter = `blur(${soft}px)`; ox.drawImage(d, 0, 0); ox.filter = 'none';
+  ox.drawImage(quant, 0, 0);   // inside the sent blocks: always all of the result
+  return out;
+}
+/** original with the result laid over it through alpha (all three the same size). */
+export function blendInpaint(original, result, alpha) {
+  const piece = makeCanvas(result.width, result.height), px = piece.getContext('2d');
+  px.drawImage(result, 0, 0);
+  px.globalCompositeOperation = 'destination-in';
+  px.drawImage(alpha, 0, 0);
+  const out = makeCanvas(original.width, original.height), ox = out.getContext('2d');
+  ox.drawImage(original, 0, 0);
+  ox.drawImage(piece, 0, 0);
+  return out;
+}
+
 /** NovelAI wants white = inpaint, quantised to the 8x8 latent grid. */
 export function encodeMask(mask, w, h) {
   const gw = Math.ceil(w / 8), gh = Math.ceil(h / 8);
@@ -383,6 +415,7 @@ export async function generate(opts = {}) {
     opts = { ...opts, canvas: cut.image };
   }
   const sendCanvas = plan ? opts.canvas : srcCanvas;
+  let sentFlat = null, sentQuant = null;   // what NovelAI got: the picture and the 8×8 block mask
   if (sendCanvas) {
     width = snap64(sendCanvas.width); height = snap64(sendCanvas.height);
     if (width * height > MAX_PIXELS) { const s = Math.sqrt(MAX_PIXELS / (width * height)); width = snap64(width * s - 32); height = snap64(height * s - 32); }
@@ -393,9 +426,12 @@ export async function generate(opts = {}) {
     if (!(g.transparent && model.caps.transparency)) { fx.fillStyle = '#fff'; fx.fillRect(0, 0, width, height); }
     fx.drawImage(sized, 0, 0);
     image = await canvasToBase64(flat);
+    sentFlat = flat;
     if (srcMask && maskHasContent(srcMask)) {
       action = 'infill';
-      mask = await canvasToBase64(encodeMask(srcMask.width === width && srcMask.height === height ? srcMask : resizeCanvas(srcMask, width, height), width, height));
+      const sm = srcMask.width === width && srcMask.height === height ? srcMask : resizeCanvas(srcMask, width, height);
+      mask = await canvasToBase64(encodeMask(sm, width, height));
+      sentQuant = quantMask || encodeMaskAlpha(sm, width, height);
     } else if (action === 'generate') action = 'img2img';
   }
 
@@ -411,6 +447,9 @@ export async function generate(opts = {}) {
       characters: plan && fullCanvas ? chars.map((c) => ({ ...c, center: mapCenter(c.center, plan, fullCanvas.width, fullCanvas.height) })) : chars,
       interactions, useCoords: chars.length > 0 && g.useCoords === true,
       image, mask, strength: action === 'generate' ? undefined : strengthFor(action === 'infill'), noise: g.i2i.noise, colorCorrect: g.i2i.colorCorrect,
+      // inpainting: the result is blended back here with a soft edge (featherInpaint), so NovelAI
+      // mustn't paste the original back itself — its hard paste on the 8×8 grid leaves visible block seams
+      addOriginal: action === 'infill' ? false : undefined,
       ...opts.extra,
     };
     job.director = action === 'infill' && !refsWhileInpainting(model) ? null : await directorPayload(model);
@@ -427,11 +466,17 @@ export async function generate(opts = {}) {
     window.desktop?.log?.('request ' + trail);
     let blob = await nai.generateImage(body, ac.signal);
     window.desktop?.log?.(`result ${blob.type} ${blob.size} bytes`);
-    let region = null;
+    let region = null, inpaintAlpha = null;
     if (plan) {
-      const out = stitchBack(plan, fullCanvas, await blobToCanvas(blob), quantMask);
+      const out = stitchBack(plan, fullCanvas, await blobToCanvas(blob), quantMask && featherInpaint(quantMask));
       blob = await canvasToBlob(out.full);
       region = { plan, patch: out.patch, quant: quantMask };
+    } else if (action === 'infill' && sentFlat && sentQuant) {
+      const res = await blobToCanvas(blob);
+      if (res.width === sentFlat.width && res.height === sentFlat.height) {
+        inpaintAlpha = featherInpaint(sentQuant);
+        blob = await canvasToBlob(blendInpaint(sentFlat, res, inpaintAlpha));
+      }
     }
     const rec = await saveResult(blob, {
       kind: opts.kind || action, model: body.model, modelKey: g.modelKey, effort: effortForcedHigh(g, action === 'infill') ? 'high' : g.effort, seed,
@@ -443,6 +488,7 @@ export async function generate(opts = {}) {
       ...(plan ? { region: { mode: plan.mode, rect: plan.rect, sent: [plan.gw, plan.gh] } } : {}),
     });
     if (region) rec.region = region;
+    if (inpaintAlpha) rec.inpaintAlpha = inpaintAlpha;
     setTimeout(refreshSubscription, 400);
     return rec;
   } catch (e) {

@@ -1041,27 +1041,24 @@ function withInpaintGroupsOff(fn) {
 }
 E.withInpaintGroupsOff = withInpaintGroupsOff;
 
-/** Cut an inpaint result to the mask blocks that were sent (in generation pixels: 8×8 blocks). */
+/** Cut an inpaint result to the mask blocks that were sent (8×8 blocks in generation pixels), with the soft edge. */
 function clipToChanged(cv, mask, rec) {
   const plan = rec.region?.plan;
-  if (plan && rec.region.quant) {
-    // the exact mask NovelAI got (keep-free border already taken out), back at image size
-    const clip = makeCanvas(E.doc.w, E.doc.h), cx = clip.getContext('2d');
-    cx.imageSmoothingEnabled = false;
-    cx.drawImage(rec.region.quant, 0, 0, plan.gw, plan.gh, plan.rect.x, plan.rect.y, plan.rect.w, plan.rect.h);
+  // the soft-edged blend NovelAI's result was put back with: the layer keeps exactly that part
+  if (rec.inpaintAlpha && !plan) {
     const x = cv.getContext('2d');
-    x.save(); x.globalCompositeOperation = 'destination-in'; x.drawImage(clip, 0, 0); x.restore();
+    x.save(); x.globalCompositeOperation = 'destination-in'; x.drawImage(rec.inpaintAlpha, 0, 0, cv.width, cv.height); x.restore();
     return;
   }
+  if (plan && rec.region.quant) return;   // the focused patch is already cut out with its soft edge
   const r = plan ? plan.rect : { x: 0, y: 0, w: E.doc.w, h: E.doc.h };
   const gw = plan ? plan.gw : rec.meta?.width || E.doc.w, gh = plan ? plan.gh : rec.meta?.height || E.doc.h;
   // the mask as NovelAI got it: the area scaled to the generation size, quantised to 8×8 blocks
   const m = makeCanvas(gw, gh), mx = m.getContext('2d');
   mx.imageSmoothingQuality = 'high';
   mx.drawImage(mask, r.x, r.y, r.w, r.h, 0, 0, gw, gh);
-  const blocks = gen.encodeMaskAlpha(m, gw, gh);
+  const blocks = gen.featherInpaint(gen.encodeMaskAlpha(m, gw, gh));
   const clip = makeCanvas(E.doc.w, E.doc.h), cx = clip.getContext('2d');
-  cx.imageSmoothingEnabled = false;
   cx.drawImage(blocks, 0, 0, gw, gh, r.x, r.y, r.w, r.h);
   const x = cv.getContext('2d');
   x.save(); x.globalCompositeOperation = 'destination-in'; x.drawImage(clip, 0, 0); x.restore();

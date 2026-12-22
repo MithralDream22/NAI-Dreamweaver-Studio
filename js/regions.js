@@ -202,12 +202,8 @@ export function stitchBack(plan, original, result, quantMask) {
   const back = result.width === r.w && result.height === r.h ? result : resizeCanvas(result, r.w, r.h);
   const a = makeCanvas(r.w, r.h), ax = a.getContext('2d');
   if (quantMask) {
-    const f = Math.max(2, Math.round(3 / Math.min(1, plan.scale || 1)));
-    const m = quantMask.width === r.w && quantMask.height === r.h ? quantMask : resizeCanvas(quantMask, r.w, r.h);
-    ax.drawImage(m, 0, 0);
-    ax.filter = `blur(${f}px)`;
-    ax.drawImage(m, 0, 0);
-    ax.filter = 'none';
+    // quantMask arrives already feathered (featherInpaint in generate.js), at the size that was sent
+    ax.drawImage(quantMask, 0, 0, r.w, r.h);
   } else {
     ax.fillStyle = '#fff'; ax.fillRect(0, 0, r.w, r.h);
     const F = Math.max(8, Math.round(Math.min(64, r.w / 8, r.h / 8)));
