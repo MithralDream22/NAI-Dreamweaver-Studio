@@ -133,6 +133,10 @@ export function openExportDialog(E, baseName) {
     if (r) { atelier.afterSave(r, tags); close(); }
   }
   const tags = atelier.lastTags();
+  const tagSum = h('span.at-sum');
+  const syncSum = () => { tagSum.textContent = atelier.tagSummary(tags); };
+  const picker = atelier.tagPicker(tags, syncSum);
+  syncSum();
   const tagNote = h('p.small.muted');
   const tagInfo = () => { tagNote.textContent = cfg.format === 'png' ? '' : 'JPEG and WebP can’t carry the tags inside the file: they only reach AI Atelier while it is running (desktop app).'; };
   const body = h('div.col',
@@ -141,7 +145,8 @@ export function openExportDialog(E, baseName) {
     qual,
     h('div.row', h('span.small.muted', 'Size'), seg([[0.5, '50%'], [1, '100%'], [2, '200%']], cfg.scale, (v) => { cfg.scale = +v; save(); sizeInfo(); })),
     info,
-    h('details.at-export', { open: atelier.hasTags(tags) }, h('summary', '🗂️ AI Atelier: status & projects'), atelier.tagPicker(tags), tagNote),
+    h('details.at-export', { open: atelier.hasTags(tags) }, h('summary', '🗂️ AI Atelier: ', tagSum),
+      h('div.row.at-top', h('span.grow'), atelier.linkMark(() => picker.refresh()), atelier.favButton(tags, syncSum)), picker.el, tagNote),
     h('div.row', h('span.grow'),
       h('button.btn', { on: { click: () => run(true) } }, 'Export as…'),
       h('button.btn.primary', { on: { click: () => run(false) } }, '⬇️ Export')));

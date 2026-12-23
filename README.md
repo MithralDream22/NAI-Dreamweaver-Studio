@@ -190,16 +190,17 @@ Settings → **Downloads** sets the folder every ⬇️ download, export and pro
 ### Sorting downloads into AI Atelier
 
 [AI Atelier](https://github.com/MithralDream22/ai-atelier) is the companion image library. When you click ⬇️, a small box asks how AI Atelier should file the image:
-- **Status:** Unsorted, Candidate, Final · pre-upscale, Final · upscaled or Rejected.
-- **★ Favourite.** It starts switched on for images you starred in the history.
-- **Projects:** pick any of AI Atelier's projects, or type a new name.
+- **Status:** four tiles: Unsorted, Candidate, Final · pre-upscale or Final · upscaled (no Rejected: you don't download what you have no use for).
+- **★ Favourite:** the star at the top. It starts switched on for images you starred in the history.
+- **Projects:** type to find one of AI Atelier's projects, or a new name to create it (Enter picks the only match, or creates); click chips to add or remove them.
+- **The download button says what happens**, for example "Download as Final · upscaled ★ → Moonlit Harbour". **Save as…** picks the folder and name instead.
 
 The canvas's **Export image** dialog has the same options.
 
 - **How it gets there:** the choice is written into the PNG, so AI Atelier files the image as soon as it indexes it, even if it wasn't running when you downloaded. With the desktop app and AI Atelier running, Dreamweaver also tells it directly and shows its current projects.
 - **Folder not in the library:** if the download folder isn't in AI Atelier's library yet, a notice offers to add it.
 - **JPEG and WebP exports** can't carry the choice inside the file, so they only reach AI Atelier while it is running.
-- **Skipping the box:** switch off **Ask every time** in the box, or in Settings → Downloads. ⬇️ then reuses your last choice without asking. Automatic saves are never tagged.
+- **Skipping the box:** tick **Use this next time without asking** in the box, or switch it off in Settings → Downloads. ⬇️ then reuses your last choice without asking. Automatic saves are never tagged.
 
 ### Extend / crop (⤢)
 

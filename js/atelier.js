@@ -20,6 +20,8 @@ export const STATUSES = [
   { key: 'upscaled', label: 'Final · upscaled', short: 'Final · upscaled', color: '#22c55e' },
   { key: 'rejected', label: 'Rejected', short: 'Rejected', color: '#ef4444' },
 ];
+/** The statuses a download can get: Rejected is left out (nobody downloads an image they have no use for). */
+export const DOWNLOAD_STATUSES = STATUSES.filter((s) => s.key !== 'rejected');
 const TAGS_KEY = 'ndws.atelierTags.v1';        // last used {status, fav, projects:[{uuid, name, color}]}
 const PROJECTS_KEY = 'ndws.atelierProjects.v1'; // last known project list (for when Atelier isn't running)
 
@@ -42,7 +44,9 @@ export const knownProjects = () => (info?.projects || lsGet(PROJECTS_KEY, []));
 
 export function lastTags() {
   const t = lsGet(TAGS_KEY, null);
-  return { status: 'none', fav: false, projects: [], ...(t || {}) };
+  const out = { status: 'none', fav: false, projects: [], ...(t || {}) };
+  if (!DOWNLOAD_STATUSES.some((x) => x.key === out.status)) out.status = 'none';
+  return out;
 }
 export const saveTags = (t) => lsSet(TAGS_KEY, { status: t.status, fav: !!t.fav, projects: t.projects });
 export const hasTags = (t) => !!t && ((t.status && t.status !== 'none') || t.fav || t.projects?.length > 0);
@@ -72,50 +76,91 @@ export async function afterSave(path, t) {
   }
 }
 
-/** Status / favourite / project picker. t is changed in place; onChange() after every change. */
+/** What a download with these tags does, in words: "Final · upscaled ★ → Moonlit Harbour". */
+export function tagSummary(t) {
+  const st = DOWNLOAD_STATUSES.find((x) => x.key === t.status) || DOWNLOAD_STATUSES[0];
+  const n = t.projects.length;
+  return `${st.label}${t.fav ? ' ★' : ''}${n ? ' → ' + (n === 1 ? t.projects[0].name : n + ' projects') : ''}`;
+}
+
+/** ★ toggle button for t.fav. */
+export function favButton(t, onChange = () => {}) {
+  const b = h('button.at-favbtn' + (t.fav ? '.on' : ''), { type: 'button', title: 'Favourite', 'aria-label': 'Favourite', 'aria-pressed': String(!!t.fav),
+    on: { click: () => { t.fav = !t.fav; b.classList.toggle('on', t.fav); b.setAttribute('aria-pressed', String(t.fav)); onChange(); } } }, '★');
+  return b;
+}
+
+/** Small "● AI Atelier" connection mark; also loads the project list. onInfo(info) when known. */
+export function linkMark(onInfo = () => {}) {
+  const el = h('span.at-link.small.muted', { title: 'Checking AI Atelier…' }, h('i'), 'AI Atelier');
+  if (!canLink()) { el.title = 'The tags go into the PNG; AI Atelier applies them when it indexes the file.'; el.classList.add('off'); return el; }
+  linkInfo().then((i) => {
+    el.classList.toggle('ok', !!i); el.classList.toggle('off', !i);
+    el.title = i ? `AI Atelier ${i.version} is running: the image is sorted right away.` : 'AI Atelier isn’t running: the tags go into the PNG and are applied when it next sees the file.';
+    onInfo(i);
+  });
+  return el;
+}
+
+/**
+ * Status tiles and project search / chips. t is changed in place; onChange() after every change.
+ * Returns {el, refresh} — refresh() redraws the projects (after the project list has loaded).
+ */
 export function tagPicker(t, onChange = () => {}) {
-  const el = h('div.at-pick');
-  const conn = h('div.small.muted.at-conn');
+  const tiles = h('div.at-tiles');
+  const drawTiles = () => {
+    clear(tiles);
+    for (const st of DOWNLOAD_STATUSES) {
+      const on = (t.status || 'none') === st.key;
+      tiles.append(h('button.at-tile' + (on ? '.on' : ''), { type: 'button', title: st.label, 'aria-pressed': String(on), style: { '--pc': st.color },
+        on: { click: () => { t.status = st.key; drawTiles(); onChange(); } } }, h('i'), h('span', st.label)));
+    }
+  };
   const chips = h('div.at-projects');
-  const newName = h('input.field.at-new', { placeholder: '＋ New project…', spellcheck: false });
-  const statusSeg = seg(STATUSES.map((s) => [s.key, s.short, s.label]), t.status || 'none', (v) => { t.status = v; onChange(); }, '.at-status');
-  const fav = switchEl('★ Favourite', !!t.fav, (v) => { t.fav = v; onChange(); });
-  const sel = (p) => t.projects.some((q) => (p.uuid && q.uuid === p.uuid) || q.name.toLowerCase() === p.name.toLowerCase());
+  const find = h('input.field.at-find', { type: 'search', placeholder: 'Find or create a project…', spellcheck: false, 'aria-label': 'Find or create a project' });
+  const same = (p, q) => (p.uuid && q.uuid === p.uuid) || q.name.toLowerCase() === p.name.toLowerCase();
+  const sel = (p) => t.projects.some((q) => same(p, q));
   function drawChips() {
+    const needle = find.value.trim().toLowerCase();
     const list = knownProjects().filter((p) => !p.archived);
-    // projects picked earlier that Atelier doesn't know (yet) stay visible
-    for (const p of t.projects) if (!list.some((q) => (p.uuid && q.uuid === p.uuid) || q.name.toLowerCase() === p.name.toLowerCase())) list.push({ ...p, pending: true });
+    // projects picked earlier that AI Atelier doesn't know (yet) stay visible
+    for (const p of t.projects) if (!list.some((q) => same(p, q))) list.push({ ...p, pending: true });
+    const shown = list.filter((p) => sel(p) || !needle || p.name.toLowerCase().includes(needle));
     clear(chips);
-    if (!list.length) chips.append(h('span.small.muted', 'No projects yet — type a name below.'));
-    for (const p of list) {
+    for (const p of shown) {
       const on = sel(p);
       chips.append(h('button.at-chip' + (on ? '.on' : ''), {
-        type: 'button', style: { '--pc': p.color || 'var(--accent)' }, title: p.pending ? 'New — AI Atelier creates it with the first image' : p.name,
+        type: 'button', 'aria-pressed': String(on), style: { '--pc': p.color || 'var(--accent)' }, title: p.pending ? 'New: AI Atelier creates it with the first image' : p.name,
         on: { click: () => {
-          if (on) t.projects = t.projects.filter((q) => !((p.uuid && q.uuid === p.uuid) || q.name.toLowerCase() === p.name.toLowerCase()));
+          if (on) t.projects = t.projects.filter((q) => !same(p, q));
           else t.projects.push({ uuid: p.uuid, name: p.name, color: p.color });
           drawChips(); onChange();
         } },
-      }, h('i'), p.name + (p.pending ? ' ✦' : '')));
+      }, on ? '✓ ' : '+ ', p.name + (p.pending ? ' ✦' : '')));
     }
+    const exact = needle && list.some((p) => p.name.toLowerCase() === needle);
+    if (needle && !exact) chips.append(h('button.at-chip.at-create', { type: 'button', on: { click: create } }, `＋ Create “${find.value.trim()}”`));
+    if (!chips.childElementCount) chips.append(h('span.small.muted', 'No projects yet: type a name above to create one.'));
   }
-  newName.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
-    e.preventDefault(); e.stopPropagation();
-    const n = newName.value.trim();
+  function create() {
+    const n = find.value.trim();
     if (!n) return;
     if (!sel({ name: n })) { const k = knownProjects().find((p) => p.name.toLowerCase() === n.toLowerCase()); t.projects.push(k ? { uuid: k.uuid, name: k.name, color: k.color } : { name: n }); }
-    newName.value = ''; drawChips(); onChange();
+    find.value = ''; drawChips(); onChange();
+  }
+  find.addEventListener('input', drawChips);
+  find.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const needle = find.value.trim().toLowerCase();
+    const hit = needle && knownProjects().filter((p) => !p.archived && !sel(p) && p.name.toLowerCase().includes(needle));
+    if (hit?.length === 1 && hit[0].name.toLowerCase() !== needle) { t.projects.push({ uuid: hit[0].uuid, name: hit[0].name, color: hit[0].color }); find.value = ''; drawChips(); onChange(); }
+    else create();
   });
-  drawChips();
-  conn.textContent = canLink() ? 'AI Atelier: checking…' : 'Tags are written into the PNG; AI Atelier applies them when it indexes the file.';
-  if (canLink()) linkInfo().then((i) => {
-    conn.textContent = i ? `AI Atelier ${i.version} is running.` : 'AI Atelier isn’t running — the tags are written into the PNG and applied when it next sees the file.';
-    conn.classList.toggle('ok', !!i);
-    drawChips();
-  });
-  el.append(h('div.at-row', h('span.small.muted', 'Status'), statusSeg), h('div.at-row', h('span.small.muted', 'Projects'), h('div.col.grow', chips, newName)), h('div.at-row', fav), conn);
-  return el;
+  drawTiles(); drawChips();
+  const el = h('div.at-pick', tiles, h('div.col.at-projbox', h('span.small.muted', 'Projects'), find, chips));
+  return { el, refresh: drawChips };
 }
 
 /**
@@ -135,18 +180,25 @@ export function downloadTagged(blob, name, { anchor = null, ask = false, fav = f
   return new Promise((resolve) => {
     const t = start();
     let done = false;
-    const finish = async (askWhere) => { done = true; pop.close(); resolve(await go(t, askWhere)); };
+    const finish = async (askWhere) => {
+      done = true;
+      if (skip.checked) setSettings({ askDownloadTags: false });
+      pop.close(); resolve(await go(t, askWhere));
+    };
+    const mainBtn = h('button.btn.primary.at-go', { on: { click: () => finish(false) } });
+    const sync = () => { mainBtn.textContent = '⬇ Download as ' + tagSummary(t); };
+    const picker = tagPicker(t, sync);
+    const skip = h('input', { type: 'checkbox', id: 'at-skip' });
     const body = h('div.col.at-pop',
-      h('div.at-title', '⬇️ Download to AI Atelier'),
-      tagPicker(t),
-      h('div.row',
-        switchEl('Ask every time', state.settings.askDownloadTags !== false, (v) => setSettings({ askDownloadTags: v }), 'Off: downloads use the status and projects chosen last time, without this box (Settings → Downloads)'),
-        h('span.grow'),
-        h('button.btn', { title: 'Choose where to save', on: { click: () => finish(true) } }, 'Save as…'),
-        h('button.btn.primary', { on: { click: () => finish(false) } }, '⬇️ Download')));
+      h('div.row.at-top', h('span.at-title.grow', 'Download'), linkMark(() => picker.refresh()), favButton(t, sync)),
+      picker.el,
+      h('div.col.at-foot', mainBtn,
+        h('div.row.small.muted', skip, h('label.grow', { htmlFor: 'at-skip', title: 'Downloads then use this choice without asking. Switch it back on in Settings → Downloads.' }, 'Use this next time without asking'),
+          h('button.linkbtn', { type: 'button', title: 'Choose the folder and file name', on: { click: () => finish(true) } }, 'Save as…'))));
+    sync();
     const pop = popover(anchor, body, { cls: '.at-popover', onClose: () => { if (!done) resolve(null); } });
     pop.el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.target.matches('input')) { e.preventDefault(); finish(false); } });
-    setTimeout(() => pop.el.querySelector('.btn.primary')?.focus(), 30);
+    setTimeout(() => { pop.place(); mainBtn.focus(); }, 30);
   });
 }
 
