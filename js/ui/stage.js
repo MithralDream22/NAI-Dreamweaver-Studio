@@ -1,6 +1,6 @@
 // Centre stage (image viewer + actions) and the history column.
 
-import { downloadTagged } from '../atelier.js';
+import { downloadTagged, canBrowse as canBrowseAtelier, openAtelierPicker } from '../atelier.js';
 import { h, clear, toast, popupMenu, modal, downloadBlob, blobToCanvas, canvasToBlob, confirmDialog, pickFiles, bus, clamp, isTyping } from '../util.js';
 import { state, events, setGen, setSettings } from '../state.js';
 import * as db from '../db.js';
@@ -323,7 +323,33 @@ export function buildStage(stageEl, historyEl) {
   historyEl.append(h('div.hist-head',
     h('span.label.grow', 'History'),
     favFilter,
-    h('button.icon-btn.sm', { title: 'Import images (keeps NovelAI metadata), NovelAI vibe files (.naiv4vibe / .naiv4vibebundle) or a canvas project (.xcf)', on: { click: async () => { const fs = await pickFiles('image/*,.xcf,.naiv4vibe,.naiv4vibebundle', true); const vf = fs.filter(isVibeFile); if (vf.length) importVibeFiles(vf); for (const f of fs) { if (/\.xcf$/i.test(f.name)) openProjectFile(f); else if (!isVibeFile(f)) show(await gen.importImage(f)); } } } }, '⬆')), historyList);
+    h('button.icon-btn.sm', { title: 'Import images (keeps NovelAI metadata), NovelAI vibe files (.naiv4vibe / .naiv4vibebundle) or a canvas project (.xcf)' + (canBrowseAtelier() ? ' — or pick them in AI Atelier' : ''), on: { click: (e) => {
+      if (!canBrowseAtelier()) { importFiles(); return; }
+      popupMenu(e.currentTarget, [
+        { label: '📁 From files…', fn: importFiles },
+        { label: '🗂️ From AI Atelier…', fn: importFromAtelier },
+      ]);
+    } } }, '⬆')), historyList);
+
+  async function importFiles() {
+    const fs = await pickFiles('image/*,.xcf,.naiv4vibe,.naiv4vibebundle', true);
+    const vf = fs.filter(isVibeFile);
+    if (vf.length) importVibeFiles(vf);
+    for (const f of fs) { if (/\.xcf$/i.test(f.name)) openProjectFile(f); else if (!isVibeFile(f)) show(await gen.importImage(f)); }
+  }
+  function importFromAtelier() {
+    openAtelierPicker({
+      onImport: async (files, imgs) => {
+        let last = null;
+        for (const [i, f] of files.entries()) {
+          last = await gen.importImage(f);
+          if (last) { last.meta.atelier = { id: imgs[i].id, path: imgs[i].path }; await gen.markDownloaded(last); }   // it's a file on disk already: 💾
+        }
+        if (last) show(last);
+        toast(files.length > 1 ? `${files.length} images imported from AI Atelier.` : `Imported ${files[0].name}.`, { kind: 'ok' });
+      },
+    });
+  }
 
   function thumb(rec) {
     if (!urls.has(rec.id)) urls.set(rec.id, URL.createObjectURL(rec.thumb || rec.blob));

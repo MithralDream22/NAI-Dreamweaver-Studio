@@ -20,4 +20,6 @@ contextBridge.exposeInMainWorld('desktop', {
   memoryInfo: () => ipcRenderer.invoke('memory-info'),
   /** AI Atelier link: atelier('GET', 'info') / atelier('POST', 'tag', {...}) → {running, ...answer}. */
   atelier: (method, route, body) => ipcRenderer.invoke('atelier', { method, route, body }),
+  /** Raw bytes from AI Atelier ('thumb/<id>', 'file/<id>') → {running, status, type, data: Uint8Array}. */
+  atelierBytes: (route) => ipcRenderer.invoke('atelier-bytes', route),
 });

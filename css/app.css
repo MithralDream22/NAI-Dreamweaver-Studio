@@ -647,3 +647,22 @@ kbd.big { font-size: 15px; padding: 2px 8px; }
 .at-export summary { cursor: pointer; padding: 4px 0; }
 .at-export[open] summary { margin-bottom: 8px; }
 .hist-item .hist-saved { position: absolute; bottom: 3px; right: 4px; font-size: 12px; line-height: 1; filter: drop-shadow(0 1px 2px #000); pointer-events: none; }
+/* AI Atelier import window */
+.modal.atp-modal { width: min(1100px, calc(100vw - 24px)); max-width: none; height: min(88vh, 860px); display: flex; flex-direction: column; }
+.modal.atp-modal .modal-body { flex: 1; min-height: 0; display: flex; }
+.atp { flex: 1; min-height: 0; gap: 8px; }
+.atp-head { display: flex; flex-direction: column; gap: 8px; }
+.atp-head .row > * { flex: 1; min-width: 0; }
+.atp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.atp-grid { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--thumb, 170px), 1fr)); grid-auto-rows: max-content; gap: 10px; align-content: start; padding: 2px; scrollbar-width: thin; }
+.atp-item { position: relative; aspect-ratio: 2/3; background: #0003; border-radius: 8px; overflow: hidden; cursor: pointer; border: 2px solid transparent; border-bottom: 3px solid var(--st); }
+.atp-item:hover { border-color: var(--accent); border-bottom-color: var(--st); }
+.atp-item img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+.atp-item.on { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+.atp-item.on::after { content: '✓'; position: absolute; left: 6px; bottom: 6px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-weight: 800; font-size: 13px; }
+.atp-fav { position: absolute; left: 6px; top: 3px; color: #fbbf24; font-size: 14px; text-shadow: 0 0 3px #000; }
+.atp-empty { grid-column: 1 / -1; padding: 8px 2px; }
+.atp-foot { display: flex; align-items: center; gap: 8px; }
+.atp-off { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.atp-modal .modal-foot input[type=range] { width: 110px; }
+.hist-head .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

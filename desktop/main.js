@@ -188,19 +188,23 @@ function atelierLink() {
     return l && l.port && l.token ? l : null;
   } catch { return null; }
 }
-function atelierRequest(method, route, body) {
+/** GET/POST /api/link/<route>. binary=true returns the raw bytes (thumbnails, files). */
+function atelierRequest(method, route, body, binary = false) {
   const l = atelierLink();
   if (!l) return Promise.resolve({ running: false });
   return new Promise((resolve) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
     const req = require('node:http').request({
-      host: '127.0.0.1', port: l.port, path: '/api/link/' + route, method, timeout: 4000,
+      host: '127.0.0.1', port: l.port, path: '/api/link/' + route, method, timeout: binary ? 30000 : 4000,
       headers: { 'X-Atelier-Token': l.token, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) },
     }, (res) => {
-      let buf = '';
-      res.setEncoding('utf8');
-      res.on('data', (d) => { buf += d; });
-      res.on('end', () => { try { resolve({ running: true, status: res.statusCode, ...JSON.parse(buf) }); } catch { resolve({ running: true, status: res.statusCode, error: 'bad answer' }); } });
+      const chunks = [];
+      res.on('data', (d) => chunks.push(d));
+      res.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        if (binary) return resolve(res.statusCode === 200 ? { running: true, status: 200, type: res.headers['content-type'] || '', data: new Uint8Array(buf) } : { running: true, status: res.statusCode });
+        try { resolve({ running: true, status: res.statusCode, ...JSON.parse(buf.toString('utf8')) }); } catch { resolve({ running: true, status: res.statusCode, error: 'bad answer' }); }
+      });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', (e) => resolve({ running: false, error: e.message }));   // link.json left over, or not answering
@@ -208,10 +212,9 @@ function atelierRequest(method, route, body) {
     req.end();
   });
 }
-ipcMain.handle('atelier', (_e, { method = 'GET', route, body }) => {
-  if (!/^[a-z/0-9?=&._-]+$/i.test(route || '')) return { running: false, error: 'bad route' };
-  return atelierRequest(method, route, body);
-});
+const okRoute = (r) => /^[a-z/0-9?=&.,%_-]+$/i.test(r || '');
+ipcMain.handle('atelier', (_e, { method = 'GET', route, body }) => (okRoute(route) ? atelierRequest(method, route, body) : { running: false, error: 'bad route' }));
+ipcMain.handle('atelier-bytes', (_e, route) => (okRoute(route) ? atelierRequest('GET', route, null, true) : { running: false }));
 
 // ------------------------------------------------------------------ startup
 

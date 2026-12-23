@@ -7,7 +7,7 @@
 //    immediate tagging, a hint when the download folder isn't in AI Atelier's library).
 // The contract is described in AI Atelier's docs/LINK.md.
 
-import { h, clear, toast, popover, lsGet, lsSet, downloadBlob } from './util.js';
+import { h, clear, toast, popover, lsGet, lsSet, downloadBlob, modal } from './util.js';
 import { state, setSettings } from './state.js';
 import { writePngText } from './png.js';
 import { seg, switchEl } from './ui/widgets.js';
@@ -148,4 +148,134 @@ export function downloadTagged(blob, name, { anchor = null, ask = false, fav = f
     pop.el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.target.matches('input')) { e.preventDefault(); finish(false); } });
     setTimeout(() => pop.el.querySelector('.btn.primary')?.focus(), 30);
   });
+}
+
+// ------------------------------------------------------------------ importing from AI Atelier
+// The same search window as Comix Assembly's: project, status, ★ and prompt search over AI Atelier's
+// library, a thumbnail grid, and the picked images go into the history (desktop app, AI Atelier running).
+
+export const canBrowse = () => !!window.desktop?.atelierBytes;
+
+/** Images matching the filter: {project (uuid|'none'|''), status: [...keys], fav, q, offset, limit}. */
+export async function images({ project = '', status = [], fav = false, q = '', offset = 0, limit = 120 } = {}) {
+  if (!canBrowse()) return null;
+  const qs = new URLSearchParams();
+  if (project) qs.set('project', project);
+  if (status.length) qs.set('status', status.join(','));
+  if (fav) qs.set('fav', '1');
+  if (q.trim()) qs.set('q', q.trim());
+  qs.set('offset', offset); qs.set('limit', limit);
+  const r = await window.desktop.atelier('GET', 'images?' + qs.toString().replace(/\+/g, '%20'));
+  return r.running && r.status === 200 ? r : null;
+}
+const thumbs = new Map();
+/** Blob URL of an image's thumbnail (cached for the session). */
+export function thumbUrl(id) {
+  if (!thumbs.has(id)) {
+    thumbs.set(id, window.desktop.atelierBytes('thumb/' + id).then((r) => (r?.data ? URL.createObjectURL(new Blob([r.data], { type: r.type || 'image/webp' })) : '')).catch(() => ''));
+  }
+  return thumbs.get(id);
+}
+/** The original image file, as a File (keeps its name, so the import keeps it too). */
+export async function file(img) {
+  const r = await window.desktop.atelierBytes('file/' + img.id);
+  if (!r?.data) throw new Error(r?.running === false ? 'AI Atelier isn’t running.' : `AI Atelier couldn’t read ${img.name}.`);
+  const type = (r.type || '').split(';')[0] || (/\.webp$/i.test(img.name) ? 'image/webp' : /\.jpe?g$/i.test(img.name) ? 'image/jpeg' : 'image/png');
+  return new File([r.data], img.name, { type });
+}
+
+const FILTER_KEY = 'ndws.atelierBrowse.v1';
+const PICK_SIZE_KEY = 'ndws.atelierThumb.v1';
+
+/**
+ * The AI Atelier image window. onImport(files, imgs) gets the picked images as Files; it resolves
+ * when they are in. multi: clicks select, the Import button takes them all; double-click imports one.
+ */
+export function openAtelierPicker({ title = '🗂️ Import from AI Atelier', onImport, multi = true, actionLabel = 'Import' } = {}) {
+  const af = { project: '', status: ['pre', 'upscaled'], fav: false, q: '', ...lsGet(FILTER_KEY, {}) };
+  const saveAf = () => lsSet(FILTER_KEY, af);
+  let size = lsGet(PICK_SIZE_KEY, 170);
+  let info = null, list = [], total = 0, seq = 0, qTimer = 0, busy = false;
+  const picks = new Map();   // id -> img
+  const head = h('div.atp-head'), body = h('div.atp-grid'), foot = h('div.atp-foot');
+  const importBtn = h('button.btn.primary', { disabled: true, on: { click: () => run([...picks.values()]) } }, actionLabel);
+  const sync = () => { importBtn.disabled = !picks.size || busy; importBtn.textContent = picks.size > 1 ? `${actionLabel} ${picks.size} images` : actionLabel; };
+
+  async function run(imgs) {
+    if (!imgs.length || busy) return;
+    busy = true; sync();
+    importBtn.textContent = 'Importing…';
+    try {
+      const files = [];
+      for (const img of imgs) files.push(await file(img));
+      await onImport(files, imgs);
+      m.close();
+    } catch (e) { toast(e.message || String(e), { kind: 'error' }); }
+    finally { busy = false; sync(); }
+  }
+  function redraw() {
+    clear(body);
+    for (const img of list) {
+      const el = h('img', { alt: img.name, loading: 'lazy' });
+      thumbUrl(img.id).then((u) => { el.src = u; });
+      const st = STATUSES.find((x) => x.key === img.status);
+      const item = h('div.atp-item' + (picks.has(img.id) ? '.on' : ''), {
+        title: `${img.name}\n${img.width} × ${img.height} · ${st?.label || ''}${img.fav ? ' · ★' : ''}\n${multi ? 'Click to pick · double-click to import just this one' : 'Click to import'}`,
+        style: { '--st': st?.color || 'transparent' },
+        on: {
+          click: () => {
+            if (!multi) { run([img]); return; }
+            if (picks.has(img.id)) picks.delete(img.id); else picks.set(img.id, img);
+            item.classList.toggle('on', picks.has(img.id)); sync();
+          },
+          dblclick: () => { picks.clear(); run([img]); },
+        },
+      }, el, img.fav ? h('span.atp-fav', '★') : null);
+      body.append(item);
+    }
+    if (!list.length) body.append(h('div.small.muted.atp-empty', info ? 'No images match this filter.' : ''));
+  }
+  async function load(more = false) {
+    const my = ++seq;
+    const r = await images({ project: af.project, status: af.status, fav: af.fav, q: af.q, offset: more ? list.length : 0, limit: 120 });
+    if (my !== seq) return;
+    if (!r) { list = []; total = 0; } else { list = more ? list.concat(r.images) : r.images; total = r.total; }
+    redraw();
+    clear(foot);
+    foot.append(h('span.small.muted.grow', r ? `${list.length} of ${total}` : ''), list.length < total ? h('button.btn.small', { on: { click: () => load(true) } }, 'More') : '');
+  }
+  async function build() {
+    clear(head); clear(body); clear(foot);
+    head.append(h('div.small.muted', 'Connecting to AI Atelier…'));
+    info = await linkInfo(true);
+    clear(head);
+    if (!info) {
+      head.append(h('div.atp-off', h('b', 'AI Atelier isn’t running.'), h('div.small.muted', 'Start AI Atelier to pick images from its library by project and status.'), h('button.btn.small', { on: { click: build } }, '↻ Try again')));
+      return;
+    }
+    const projects = info.projects.filter((p) => !p.archived || p.uuid === af.project);
+    if (af.project && af.project !== 'none' && !projects.some((p) => p.uuid === af.project)) af.project = '';
+    const proj = h('select.field.atp-proj', { title: 'AI Atelier project', on: { change: (e) => { af.project = e.target.value; saveAf(); load(); } } },
+      [['', 'All projects'], ['none', 'No project'], ...projects.map((p) => [p.uuid, `${p.name}${p.count != null ? ' · ' + p.count : ''}`])].map(([v, l]) => h('option', { value: v, selected: v === af.project }, l)));
+    const q = h('input.field.atp-q', { type: 'search', placeholder: 'Search prompts…', value: af.q, spellcheck: false });
+    q.addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(() => { af.q = q.value; saveAf(); load(); }, 300); });
+    q.addEventListener('keydown', (e) => e.stopPropagation());
+    const chips = h('div.atp-chips',
+      h('button.at-chip.atp-favchip' + (af.fav ? '.on' : ''), { type: 'button', title: 'Only favourites', style: { '--pc': '#fbbf24' }, on: { click: (e) => { af.fav = !af.fav; e.currentTarget.classList.toggle('on'); saveAf(); load(); } } }, '★'),
+      ...STATUSES.map((st) => h('button.at-chip' + (af.status.includes(st.key) ? '.on' : ''), {
+        type: 'button', style: { '--pc': st.color }, title: 'Show images with this status (none picked: all)',
+        on: { click: (e) => { af.status = af.status.includes(st.key) ? af.status.filter((k) => k !== st.key) : [...af.status, st.key]; e.currentTarget.classList.toggle('on'); saveAf(); load(); } },
+      }, h('i'), st.label)));
+    head.append(h('div.row', proj, q), chips);
+    load();
+  }
+  const sizeIn = h('input', { type: 'range', min: 100, max: 320, step: 10, value: size, title: 'Thumbnail size' });
+  const card = h('div.col.atp', { style: { '--thumb': size + 'px' } }, head, body, foot);
+  sizeIn.addEventListener('input', () => { size = +sizeIn.value; card.style.setProperty('--thumb', size + 'px'); lsSet(PICK_SIZE_KEY, size); });
+  const m = modal(title, card, {
+    cls: 'atp-modal',
+    footer: [h('label.row.small.muted', '▫', sizeIn, '◻'), h('span.grow'), h('button.btn', { on: { click: () => m.close() } }, 'Cancel'), multi ? importBtn : null],
+  });
+  build();
+  return m;
 }
