@@ -995,7 +995,7 @@ async function runGenerate() {
   const mask = gen.maskHasContent(E.doc.mask) ? E.doc.mask : null;
   // Inpainting starts from the picture underneath the 🎭 result groups: they are switched off while the
   // image for the job is made, then back on — so a low strength builds on the base image, not on the
-  // last attempt. (A result you want to keep: ⤓ Merge turns it into a normal layer first.)
+  // last attempt. (A result you want to keep: ⤓ Merge puts it into the background first.)
   const source = mask ? withInpaintGroupsOff(() => flatten()) : flatten();
   const area = areaOf(E.doc);
   const region = area.mode !== 'whole' ? { mode: area.mode, rect: area.rect } : null;
@@ -1029,7 +1029,7 @@ async function runGenerate() {
   E.sourceId = rec.id; E.meta = rec.meta;
   E.maskChanged(); E.changed(); E.emit('doc'); E.emit('layers'); E.refreshPanel();
   window.desktop?.log?.('canvas: result placed');
-  toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge turns the visible one into a normal layer.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
+  toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge puts the visible one into the background.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
 }
 E.generate = runGenerate;
 

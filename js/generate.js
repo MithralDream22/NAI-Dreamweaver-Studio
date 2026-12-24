@@ -314,6 +314,8 @@ export function costLabel(est, allowance = 'V5 allowance') {
 }
 
 export function randomSeed() { return Math.floor(Math.random() * 4294967295); }
+/** The seed the user set in the sidebar, or a random one when the field is empty. */
+export const seedFromSettings = (g = state.gen) => (g.seed === '' || g.seed == null ? randomSeed() : Number(g.seed) >>> 0);
 
 /** Img2Img and Inpaint keep their own strength (defaults 0.7 and 1). */
 export const strengthFor = (inpaint, g = state.gen) => (inpaint ? (g.i2i.inpaintStrength ?? 1) : g.i2i.strength);
@@ -386,7 +388,7 @@ export async function generate(opts = {}) {
   const parts = promptParts(g);
   const { model } = parts;
   const { chars, interactions } = activeCharacters(g, parts.raw.chars);
-  const seed = g.seed === '' || g.seed == null ? randomSeed() : Number(g.seed) >>> 0;
+  const seed = seedFromSettings(g);
 
   let action = opts.action || 'generate';
   let width = g.width, height = g.height;
@@ -553,7 +555,7 @@ export async function enhance(src, meta = null) {
   running = ac;
   events.emit('running', true);
   try {
-    const seed = m.seed ?? randomSeed();
+    const seed = seedFromSettings(g);   // your Seed setting (or random), never the source image's seed
     const body = buildBody({
       modelKey: cfg.modelKey, effort: cfg.effort, action: 'img2img',
       prompt, uc, ucPresetText: preset?.text || '',
