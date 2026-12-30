@@ -5,6 +5,7 @@
 // original pixels of pasted images) rides along in XCF parasites, which GIMP keeps when it re-saves.
 
 import * as atelier from '../atelier.js';
+import { withSettings } from '../generate.js';
 import { h, toast, makeCanvas, canvasToBlob, blobToCanvas, downloadBlob, modal, uid } from '../util.js';
 import { slider, seg } from '../ui/widgets.js';
 import { writeXcf, readXcf } from '../xcf.js';
@@ -126,7 +127,8 @@ export function openExportDialog(E, baseName) {
       const sx = s.getContext('2d'); sx.imageSmoothingQuality = 'high'; sx.drawImage(c, 0, 0, s.width, s.height); c = s;
     }
     if (cfg.format === 'jpeg') { const f = makeCanvas(c.width, c.height), fx = f.getContext('2d'); fx.fillStyle = '#fff'; fx.fillRect(0, 0, f.width, f.height); fx.drawImage(c, 0, 0); c = f; }
-    const blob = await new Promise((res) => c.toBlob(res, 'image/' + cfg.format, cfg.quality));
+    let blob = await new Promise((res) => c.toBlob(res, 'image/' + cfg.format, cfg.quality));
+    if (E.meta) blob = await withSettings(blob, { ...E.meta, kind: 'edit' });   // keeps the settings for Re-use after an import
     const n = (name.value.trim() || baseName).replace(/\.(png|jpe?g|webp|xcf)$/i, '') + '.' + ext();
     atelier.saveTags(tags);
     const r = await downloadBlob(await atelier.tagBlob(blob, tags), n, { ask });

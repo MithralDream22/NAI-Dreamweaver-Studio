@@ -134,7 +134,7 @@ export function buildStage(stageEl, historyEl) {
       h('button.icon-btn', { title: 'More', on: { click: (e) => moreMenu(e.currentTarget) } }, '⋯')),
     h('div.group',
       favBtn,
-      h('button.icon-btn', { title: 'Download PNG — with a status and projects for AI Atelier', on: { click: (e) => { const rec = current; if (rec) downloadTagged(rec.blob, gen.fileName(rec), { anchor: e.currentTarget, fav: rec.fav }).then((p) => { if (p) gen.markDownloaded(rec); }); } } }, '⬇️'),
+      h('button.icon-btn', { title: 'Download PNG — with a status and projects for AI Atelier', on: { click: (e) => { const rec = current; if (rec) downloadTagged(gen.withSettings(rec.blob, rec.meta), gen.fileName(rec), { anchor: e.currentTarget, fav: rec.fav }).then((p) => { if (p) gen.markDownloaded(rec); }); } } }, '⬇️'),
       h('button.icon-btn', { title: 'Copy image to clipboard', on: { click: () => copyImage() } }, '⧉'),
       h('button.icon-btn', { title: 'Delete', on: { click: () => removeCurrent() } }, '🗑️')));
   stageEl.append(top, viewer, bar);
@@ -331,6 +331,23 @@ export function buildStage(stageEl, historyEl) {
       ]);
     } } }, '⬆')), historyList);
 
+  // AI Atelier's "Send to Dreamweaver": images waiting in its outbox arrive here as imports
+  if (window.desktop?.atelier) {
+    let busy = false;
+    setInterval(async () => {
+      if (busy) return; busy = true;
+      try {
+        const r = await window.desktop.atelier('GET', 'outbox?app=dreamweaver');
+        if (r?.running && r.images?.length) {
+          const { file } = await import('../atelier.js');
+          let last = null, n = 0;
+          for (const img of r.images) { try { last = await gen.importImage(await file(img)); n++; } catch (e) { toast(e.message); } }
+          if (last) { show(last); toast(n === 1 ? `Received ${r.images[0].name} from AI Atelier.` : `Received ${n} images from AI Atelier.`); }
+        }
+      } catch { /* AI Atelier not running */ }
+      busy = false;
+    }, 2000);
+  }
   async function importFiles() {
     const fs = await pickFiles('image/*,.xcf,.naiv4vibe,.naiv4vibebundle', true);
     const vf = fs.filter(isVibeFile);
@@ -366,7 +383,7 @@ export function buildStage(stageEl, historyEl) {
         { label: '🎨 Open in canvas', fn: editCurrent },
         { label: '⤢ Extend / crop canvas', fn: extendCurrent },
         { label: '♻️ Reuse settings', fn: () => reuse(true) },
-        { label: '⬇️ Download…', fn: () => downloadTagged(rec.blob, gen.fileName(rec), { anchor: el, fav: rec.fav }).then((p) => { if (p) gen.markDownloaded(rec); }) },
+        { label: '⬇️ Download…', fn: () => downloadTagged(gen.withSettings(rec.blob, rec.meta), gen.fileName(rec), { anchor: el, fav: rec.fav }).then((p) => { if (p) gen.markDownloaded(rec); }) },
         { sep: true },
         { label: '🗑️ Delete', danger: true, fn: removeCurrent },
       ]);

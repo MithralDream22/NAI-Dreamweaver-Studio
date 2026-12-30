@@ -46,6 +46,12 @@ export async function readPngText(blob) {
       let body = data.subarray(q);
       if (comp) body = new Uint8Array(await new Response(new Blob([body]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
       out[key] = utf.decode(body);
+    } else if (type === 'zTXt') {
+      const z = data.indexOf(0);
+      try {
+        const body = new Uint8Array(await new Response(new Blob([data.subarray(z + 2)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+        out[dec.decode(data.subarray(0, z))] = dec.decode(body);
+      } catch { /* broken chunk */ }
     } else if (type === 'IEND') break;
     p += 12 + len;
   }
@@ -101,12 +107,59 @@ function makeChunk(type, data) {
   return out;
 }
 
+/** Key of the chunk where Dreamweaver keeps its own settings for an image it encoded itself. */
+export const DW_KEY = 'NAI Dreamweaver Studio';
+
 /** Parses NovelAI metadata from a PNG into a settings object (or null). */
 export async function readNaiMeta(blob) {
-  const t = await readPngText(blob);
+  let t = await readPngText(blob);
+  // no text chunks (a site or app stripped them): NovelAI also hides the settings in the alpha channel
+  if (!t.Comment && !t.Description) t = { ...t, ...((await readStealth(blob).catch(() => null)) || {}) };
   if (!t.Comment) return t.Description ? { prompt: t.Description, raw: t } : null;
   try {
-    const c = JSON.parse(t.Comment);
+    const c = JSON.parse(String(t.Comment).replace(/\bNaN\b|-?\bInfinity\b/g, 'null'));
     return { ...c, _source: t.Source, _software: t.Software, raw: t };
-  } catch { return null; }
+  } catch { return t.Description ? { prompt: t.Description, raw: t } : null; }
+}
+
+/** Dreamweaver's own settings chunk (images it re-encoded: inpaint blends, canvas edits…), or null. */
+export async function readDwMeta(blob) {
+  const t = await readPngText(blob);
+  if (!t[DW_KEY]) return null;
+  try { const m = JSON.parse(t[DW_KEY]); return m && typeof m === 'object' && m.v === 1 ? m.meta : null; } catch { return null; }
+}
+
+/**
+ * NovelAI "stealth" metadata: gzip'd JSON in the least significant bits of the alpha channel,
+ * read column by column. Returns {Comment, Description, …} or null.
+ */
+export async function readStealth(blob) {
+  const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  const w = bmp.width, hh = bmp.height;
+  try {
+    if (w * hh < 200) return null;
+    const cols = (n) => Math.min(w, Math.ceil(n / hh));
+    const c = new OffscreenCanvas(w, hh), x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(bmp, 0, 0);
+    const read = (nCols) => x.getImageData(0, 0, nCols, hh).data;
+    const bitsOf = (d, nCols, from, n) => {
+      const out = new Uint8Array(Math.ceil(n / 8));
+      for (let k = 0; k < n; k++) {
+        const idx = from + k, col = Math.floor(idx / hh), row = idx % hh;
+        if (d[(row * nCols + col) * 4 + 3] & 1) out[k >> 3] |= 128 >> (k & 7);
+      }
+      return out;
+    };
+    let nc = cols(152), d = read(nc);
+    const head = bitsOf(d, nc, 0, 152), magic = new TextDecoder('latin1').decode(head.subarray(0, 15));
+    if (magic !== 'stealth_pngcomp' && magic !== 'stealth_pnginfo') return null;
+    const nbits = new DataView(head.buffer).getUint32(15);
+    if (nbits <= 0 || nbits > w * hh - 152) return null;
+    nc = cols(152 + nbits); d = read(nc);
+    let payload = bitsOf(d, nc, 152, nbits - (nbits % 8));
+    if (magic === 'stealth_pngcomp') payload = new Uint8Array(await new Response(new Blob([payload]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    const obj = JSON.parse(new TextDecoder().decode(payload));
+    if (!obj || typeof obj !== 'object') return null;
+    return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+  } finally { bmp.close?.(); }
 }

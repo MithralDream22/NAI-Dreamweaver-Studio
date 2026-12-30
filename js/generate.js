@@ -7,7 +7,7 @@ import { modelByKey, MAX_PIXELS, snap64, estimateAnlas } from './api/models.js';
 import { buildBody } from './api/request.js';
 import * as nai from './api/nai.js';
 import * as db from './db.js';
-import { readNaiMeta } from './png.js';
+import { readNaiMeta, readDwMeta, readPngText, writePngText, DW_KEY } from './png.js';
 import { resolvePrompts } from './chunkEngine.js';
 import { needsStitch, maskBBox, planRegion, cropForPlan, stitchBack, mapCenter, clearBorder, FREE_PIXELS } from './regions.js';
 import {
@@ -489,13 +489,13 @@ export async function generate(opts = {}) {
     let region = null, inpaintAlpha = null;
     if (plan) {
       const out = stitchBack(plan, fullCanvas, await blobToCanvas(blob), quantMask && featherInpaint(quantMask));
-      blob = await canvasToBlob(out.full);
+      blob = await keepNaiText(blob, await canvasToBlob(out.full));
       region = { plan, patch: out.patch, quant: quantMask };
     } else if (action === 'infill' && sentFlat && sentQuant) {
       const res = await blobToCanvas(blob);
       if (res.width === sentFlat.width && res.height === sentFlat.height) {
         inpaintAlpha = featherInpaint(sentQuant);
-        blob = await canvasToBlob(blendInpaint(sentFlat, res, inpaintAlpha));
+        blob = await keepNaiText(blob, await canvasToBlob(blendInpaint(sentFlat, res, inpaintAlpha)));
       }
     }
     const rec = await saveResult(blob, {
@@ -619,8 +619,47 @@ export async function directorTool(blob, reqType, extra = {}) {
 
 // ------------------------------------------------------------------ history
 
+/** NovelAI's text chunks (prompt and settings), carried over to an image Dreamweaver re-encoded. */
+const NAI_TEXT = ['Title', 'Description', 'Software', 'Source', 'Generation time', 'Comment'];
+async function keepNaiText(from, to) {
+  try {
+    const t = await readPngText(from), keep = Object.fromEntries(NAI_TEXT.filter((k) => t[k] != null).map((k) => [k, t[k]]));
+    return Object.keys(keep).length ? await writePngText(to, keep, { early: true }) : to;
+  } catch { return to; }
+}
+/**
+ * Every PNG Dreamweaver keeps carries its settings: NovelAI's own chunks where it has them, and
+ * Dreamweaver's chunk (plus a NovelAI-style Description / Comment for other apps) when the image was
+ * re-encoded here (canvas edits, merges…), so "Re-use settings" still works after a download and import.
+ */
+export async function withSettings(blob, meta) {
+  try {
+    if (blob.type !== 'image/png' || !meta) return blob;
+    const m = meta.kind === 'import' ? meta.imported : meta;
+    if (!m || m.prompt == null) return blob;
+    const t = await readPngText(blob);
+    if (t[DW_KEY]) return blob;
+    const add = { [DW_KEY]: JSON.stringify({ v: 1, meta: slimMeta(m) }) };
+    if (!t.Comment) {
+      add.Description = m.prompt;
+      add.Software = 'NAI Dreamweaver Studio';
+      const chars = (m.characters || []).filter((c) => c.enabled !== false);
+      add.Comment = JSON.stringify({
+        prompt: m.prompt, uc: m.uc ?? '', seed: m.seed, steps: m.steps, scale: m.scale, sampler: m.sampler, noise_schedule: m.noiseSchedule, cfg_rescale: m.cfgRescale,
+        width: m.width, height: m.height, request_type: m.model,
+        v4_prompt: { caption: { base_caption: m.prompt, char_captions: chars.map((c) => ({ char_caption: c.prompt, centers: [{ x: c.x ?? 0.5, y: c.y ?? 0.5 }] })) }, use_coords: !!m.useCoords },
+        v4_negative_prompt: { caption: { base_caption: m.uc ?? '', char_captions: chars.map((c) => ({ char_caption: c.uc || '', centers: [{ x: c.x ?? 0.5, y: c.y ?? 0.5 }] })) } },
+      });
+    }
+    return await writePngText(blob, add, { early: true });
+  } catch { return blob; }
+}
+const SETTING_KEYS = ['prompt', 'uc', 'quality', 'ucPreset', 'furry', 'qualityId', 'modelKey', 'effort', 'model', 'seed', 'steps', 'scale', 'sampler', 'noiseSchedule', 'cfgRescale', 'varietyPlus', 'width', 'height', 'characters', 'useCoords', 'interactions', 'strength', 'noise'];
+const slimMeta = (m) => Object.fromEntries(SETTING_KEYS.filter((k) => m[k] != null).map((k) => [k, m[k]]));
+
 export async function saveResult(blob, meta) {
   await guardMemory();
+  blob = await withSettings(blob, meta);
   const c = await blobToCanvas(blob);
   const rec = { id: uid(), created: Date.now(), blob, thumb: await thumbBlob(c, 320), w: c.width, h: c.height, meta, fav: false };
   c.width = c.height = 0;   // let the decoded pixels go right away
@@ -686,9 +725,11 @@ export async function cullHistory(why = 'memory') {
 }
 
 export async function importImage(file) {
-  const meta = await readNaiMeta(file).catch(() => null);
-  const blob = file.type === 'image/png' ? file : await canvasToBlob(await blobToCanvas(file));
-  return saveResult(blob, { kind: 'import', imported: meta ? naiMetaToOurs(meta) : null, name: file.name });
+  const png = new Uint8Array(await file.slice(0, 8).arrayBuffer()).every((b, i) => b === [137, 80, 78, 71, 13, 10, 26, 10][i]);
+  const own = png ? await readDwMeta(file).catch(() => null) : null;   // re-encoded by Dreamweaver: its own settings are the full ones
+  const meta = own ? null : png ? await readNaiMeta(file).catch(() => null) : null;
+  const blob = png ? (file.type === 'image/png' ? file : new Blob([file], { type: 'image/png' })) : await canvasToBlob(await blobToCanvas(file));
+  return saveResult(blob, { kind: 'import', imported: own || (meta ? naiMetaToOurs(meta) : null), name: file.name });
 }
 
 /** Converts NovelAI PNG "Comment" metadata to our meta shape (best effort). */

@@ -170,7 +170,7 @@ export function tagPicker(t, onChange = () => {}) {
 export function downloadTagged(blob, name, { anchor = null, ask = false, fav = false } = {}) {
   const go = async (t, askWhere) => {
     saveTags(t);
-    const tagged = await tagBlob(blob, t);
+    const tagged = await tagBlob(await blob, t);   // blob may be a promise (settings being written in)
     const path = await downloadBlob(tagged, name, { ask: askWhere || ask });
     if (path) afterSave(path, t);
     return path;
