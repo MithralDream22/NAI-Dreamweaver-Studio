@@ -7,9 +7,12 @@ import { slider, switchEl, seg } from '../ui/widgets.js';
 
 let E = null;
 const C = lsGet('ndws.fx.v1', {});
-const motion = Object.assign({ color: '#000000', maxWidth: 6, taper: 'dual', echoes: 2, echoSpacing: 10, smoothing: 2, opacity: 1 }, C.motion);
+const motion = Object.assign({ color: '#000000', maxWidth: 6, taper: 'dual', echoes: 2, echoSpacing: 10, smoothing: 2, opacity: 1,
+  colorMode: 'ink', darkEdge: true, fade: 0, flat: 'center', echoStart: 'staggered' }, C.motion);
+if (motion.peak == null) motion.peak = motion.taper === 'whip' ? 0 : 0.5;
 const smear = Object.assign({ autoSample: true, manualColor: '#f5b89a', maxWidth: 28, outlineWidth: 2, taper: 'tail', openBase: true, tipFade: 0.35, opacity: 1 }, C.smear);
-const spike = Object.assign({ autoFill: true, fillColor: '#f5b89a', outlineColor: '#000000', baseWidth: 20, outlineWidth: 4, bend: 0, cluster: 1, opacity: 1 }, C.spike);
+const spike = Object.assign({ autoFill: true, fillColor: '#f5b89a', outlineColor: '#000000', baseWidth: 20, outlineWidth: 4, bend: 0, cluster: 1, opacity: 1,
+  style: 'grow', fromImage: true, place: 'one', rowSpacing: 30, rowLength: 40, lengthVar: 0.3 }, C.spike);
 const shock = Object.assign({ subStyle: 'zigzag', colorMode: 'auto', customColor: '#ffffff', halo: true, spreadDeg: 130, count: 9, innerGap: 20, irregularity: 0.65, lineWidth: 4, tipFade: 0.35, opacity: 1 }, C.shock);
 const tremble = Object.assign({ style: 'jagged', color: '#000000', maxWidth: 3, echoes: 2, echoSpacing: 8, shakeAmp: 4, wavelength: 18, tickCount: 3, opacity: 1 }, C.tremble);
 let mode = C.mode || 'SPIKES';
@@ -19,7 +22,7 @@ const save = debounce(() => lsSet('ndws.fx.v1', { motion, smear, spike, shock, t
 const MODES = [
   ['MOTION', '〰️', 'Motion', 'Drag along the path of movement. Lines are smoothed and tapered automatically.'],
   ['SMEAR', '💨', 'Smear', 'Start on a limb or object and drag along its motion. The colour is sampled where you start; a darker outline is added.'],
-  ['SPIKES', '✴️', 'Spikes', 'Press on an outline and drag outward to the tip. The fill colour is sampled from inside the shape.'],
+  ['SPIKES', '✴️', 'Spikes', 'Grow from shape: press inside a shape and drag out past its outline to the tip; fill, outline colour and outline width are read from the image. Row: press inside near the edge and drag along the outline.'],
   ['SHOCKWAVE', '⚡', 'Shock', 'Press at the impact point and drag in the blast direction. Distance sets the reach.'],
   ['TREMBLE', '📳', 'Tremble', 'Drag alongside a shaking limb or outline to add vibration marks.'],
 ];
@@ -149,13 +152,44 @@ function quad(p0, c, p1, n = 14) {
 }
 
 // ------------------------------------------------------------------ item builders
-function buildMotion(raw) {
+function buildMotion(raw, startColor) {
   const sm = resample(chaikin(raw, motion.smoothing), 3.5), strokes = [];
   for (let i = 0; i < motion.echoes; i++) {
-    const pts = i === 0 ? sm : offsetLine(sm, i * motion.echoSpacing, i * 0.12);
-    if (pts.length >= 2) strokes.push({ pts, maxWidth: motion.maxWidth * Math.pow(0.84, i) });
+    let pts;
+    if (motion.echoStart === 'together') {
+      // every echo starts on the same cross line at the same width; lengths differ, so shorter ones taper out sooner
+      const side = i % 2 ? 1 : -1, rank = Math.ceil(i / 2);
+      const full = i === 0 ? sm : offsetLine(sm, side * rank * motion.echoSpacing);
+      const keep = i === 0 ? 1 : Math.max(0.25, 1 - rank * 0.2 - (seeds[i] - 0.5) * 0.16);
+      pts = full.slice(0, Math.max(2, Math.round(full.length * keep)));
+      if (pts.length >= 2) strokes.push({ pts, maxWidth: motion.maxWidth });
+    } else {
+      pts = i === 0 ? sm : offsetLine(sm, i * motion.echoSpacing, i * 0.12);
+      if (pts.length >= 2) strokes.push({ pts, maxWidth: motion.maxWidth * Math.pow(0.84, i) });
+    }
   }
-  return { kind: 'MOTION', color: motion.color, taper: motion.taper, opacity: motion.opacity, strokes };
+  const color = motion.colorMode === 'start' ? startColor || motion.color : motion.color;
+  return { kind: 'MOTION', color, edge: motion.colorMode === 'start' && motion.darkEdge ? darker(color) : null, peak: motion.peak, flat: motion.flat, fade: motion.fade, opacity: motion.opacity, strokes };
+}
+/** Width profile with its thickest point at `peak` (0 = start, 1 = end). */
+function peakProfile(peak) {
+  if (peak <= 0.001) return (t) => Math.pow(1 - t, 0.85);
+  if (peak >= 0.999) return (t) => Math.pow(t, 0.85);
+  return (t) => (t < peak ? Math.pow(t / peak, 0.75) : Math.pow((1 - t) / (1 - peak), 0.85));
+}
+/** Ribbon whose width can sit all on one side of the path ('left' / 'right' edge kept straight). */
+function ribbonSide(ctx, pts, wFn, flat, fill) {
+  if (!pts || pts.length < 2) return;
+  const fl = flat === 'left' ? 0 : flat === 'right' ? 1 : 0.5, n = pts.length, L = [], Rr = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
+    const nx = -dy / l, ny = dx / l, w = Math.max(0, wFn(i / (n - 1)));
+    L.push({ x: pts[i].x - nx * w * fl, y: pts[i].y - ny * w * fl }); Rr.push({ x: pts[i].x + nx * w * (1 - fl), y: pts[i].y + ny * w * (1 - fl) });
+  }
+  ctx.beginPath(); ctx.moveTo(L[0].x, L[0].y);
+  for (let i = 1; i < n; i++) ctx.lineTo(L[i].x, L[i].y);
+  for (let i = n - 1; i >= 0; i--) ctx.lineTo(Rr[i].x, Rr[i].y);
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
 }
 function buildSmear(raw, fill) {
   let pts = resample(chaikin(raw, 2), 3.5);
@@ -185,6 +219,99 @@ function buildSpikes(base, tip, fill) {
   if (spike.cluster >= 2) { const o = spike.baseWidth * 0.95, b1 = { x: base.x + perp.x * o, y: base.y + perp.y * o }; const t = oneSpike(b1, { x: b1.x + (dir.x * 0.92 + perp.x * 0.22) * len * 0.62, y: b1.y + (dir.y * 0.92 + perp.y * 0.22) * len * 0.62 }, 0.72, spike.bend * 0.8); if (t) s.push(t); }
   if (spike.cluster >= 3) { const o = -spike.baseWidth * 0.95, b2 = { x: base.x + perp.x * o, y: base.y + perp.y * o }; const t = oneSpike(b2, { x: b2.x + (dir.x * 0.92 - perp.x * 0.22) * len * 0.48, y: b2.y + (dir.y * 0.92 - perp.y * 0.22) * len * 0.48 }, 0.58, spike.bend * 0.8); if (t) s.push(t); }
   return { kind: 'SPIKES', fillColor: fill, outlineColor: spike.outlineColor, opacity: spike.opacity, spikes: s };
+}
+// ---- Spikes that grow out of a shape: read the fill, outline colour and outline width from the image
+let pix = null;   // { d, w, h } snapshot of the visible image, taken on press
+function snapPixels() { const w = E.doc.w, hh = E.doc.h; pix = { d: imgData(0, 0, w, hh), w, h: hh }; }
+function px(x, y) {
+  x = Math.round(x); y = Math.round(y);
+  if (!pix || x < 0 || y < 0 || x >= pix.w || y >= pix.h) return null;
+  const i = (y * pix.w + x) * 4; return { r: pix.d[i], g: pix.d[i + 1], b: pix.d[i + 2], a: pix.d[i + 3] };
+}
+const cdist = (a, b) => (!a || !b ? 999 : Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b)) + (a.a < 40) * 999);
+const TOL = 46;
+function avgRgb(list) { const s = list.reduce((a, c) => ({ r: a.r + c.r, g: a.g + c.g, b: a.b + c.b }), { r: 0, g: 0, b: 0 }); return { r: s.r / list.length, g: s.g / list.length, b: s.b / list.length, a: 255 }; }
+function fillAt(p) {
+  const c = []; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const q = px(p.x + dx, p.y + dy); if (q && q.a >= 40) c.push(q); }
+  return c.length ? avgRgb(c) : null;
+}
+/** Walk from `from` along `dir` through the fill; returns where the fill ends, the outline's colour and width. */
+function findEdge(from, dir, fill, maxLen) {
+  let e1 = -1;
+  for (let k = 0; k <= maxLen; k += 0.5) { if (cdist(px(from.x + dir.x * k, from.y + dir.y * k), fill) > TOL) { e1 = k; break; } }
+  if (e1 < 0) return null;
+  // the outline's colour is taken a little past the anti-aliased first pixel, where it is most different from the fill
+  let o0 = null, best = -1;
+  for (let k = e1; k <= e1 + 4; k += 0.5) { const q = px(from.x + dir.x * k, from.y + dir.y * k); const dd = cdist(q, fill); if (q && q.a >= 40 && dd < 999 && dd > best) { best = dd; o0 = q; } }
+  if (!o0) return { at: e1, outline: null, width: 0 };   // shape with no outline: edge is the background
+  const oc = []; let e2 = e1;
+  for (let k = e1; k <= e1 + 60; k += 0.5) {
+    const q = px(from.x + dir.x * k, from.y + dir.y * k);
+    const dO = cdist(q, o0);
+    if (k > e1 + 2 && dO > TOL * 1.3) break;
+    if (dO <= TOL * 1.3) oc.push(q);
+    e2 = k;
+  }
+  return { at: e1, outline: oc.length ? avgRgb(oc) : o0, width: Math.max(1, e2 - e1 + 0.5) };
+}
+const toHex = (c) => rgbToHex(c.r, c.g, c.b);
+/** One spike: base corners pushed into the fill, so the shape's outline opens and the spike grows out of it. */
+function growSpike(edgePt, dir, len, bw, ow, bend, fill) {
+  const perp = { x: -dir.y, y: dir.x }, ins = 2 + ow * 0.3;
+  const bi = { x: edgePt.x - dir.x * ins, y: edgePt.y - dir.y * ins }, tip = { x: edgePt.x + dir.x * len, y: edgePt.y + dir.y * len };
+  const bL = { x: bi.x + perp.x * bw / 2, y: bi.y + perp.y * bw / 2 }, bR = { x: bi.x - perp.x * bw / 2, y: bi.y - perp.y * bw / 2 }, bp = len * bend;
+  const cL = { x: (bL.x + tip.x) / 2 + perp.x * bp, y: (bL.y + tip.y) / 2 + perp.y * bp }, cR = { x: (bR.x + tip.x) / 2 + perp.x * bp, y: (bR.y + tip.y) / 2 + perp.y * bp };
+  const qL = quad(bL, cL, tip, 24), qR = quad(bR, cR, tip, 24);
+  // the outline starts where each side leaves the fill
+  const cut = (q) => { let i = 0; while (i < q.length - 2 && cdist(px(q[i].x, q[i].y), fill) <= TOL) i++; return q.slice(i); };
+  return { bL, cL, tip, cR, bR, sideL: fill ? cut(qL) : qL, sideR: fill ? cut(qR) : qR };
+}
+function buildGrow(d, p) {
+  const fillC = spike.fromImage ? d.fillRgb : null;
+  const fillHex = fillC ? toHex(fillC) : spike.fillColor;
+  const look = (e) => ({ ow: spike.fromImage && e?.outline ? Math.min(30, e.width) : spike.outlineWidth, oc: spike.fromImage ? (e?.outline ? toHex(e.outline) : null) : spike.outlineColor });
+  const spikes = [];
+  if (spike.place === 'row') {
+    if (!d.fillRgb || d.pts.length < 2) return null;
+    const path = resample(chaikin(d.pts, 2), 2), step = Math.max(6, spike.rowSpacing);
+    let acc = step / 2, k = 0;
+    for (let i = 1; i < path.length; i++) {
+      acc += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+      if (acc < step) continue; acc = 0;
+      const q = path[i], n = outwardNormal(q, d.fillRgb);
+      if (!n) continue;
+      const from = { x: q.x - n.x * 30, y: q.y - n.y * 30 };
+      if (cdist(px(from.x, from.y), d.fillRgb) > TOL) continue;
+      const e = findEdge(from, n, d.fillRgb, 80); if (!e) continue;
+      const ep = { x: from.x + n.x * e.at, y: from.y + n.y * e.at }, L = look(e);
+      const len = spike.rowLength * (1 + spike.lengthVar * ((k++ % 2 ? 0.5 : -0.3) + (seeds[k % 64] - 0.5) * 0.8));
+      spikes.push({ ...growSpike(ep, n, len + L.ow, spike.baseWidth, L.ow, spike.bend, d.fillRgb), ow: L.ow, oc: L.oc });
+    }
+  } else {
+    const dx = p.x - d.start.x, dy = p.y - d.start.y, dist = Math.hypot(dx, dy);
+    if (dist < 6) return null;
+    const dir = { x: dx / dist, y: dy / dist }, perp = { x: -dir.y, y: dir.x };
+    const e = d.fillRgb ? findEdge(d.start, dir, d.fillRgb, dist) : null;
+    const ep = e ? { x: d.start.x + dir.x * e.at, y: d.start.y + dir.y * e.at } : d.start, len = Math.hypot(p.x - ep.x, p.y - ep.y), L = look(e);
+    if (len < 4) return null;
+    const one = (b, ang, lf, ws) => {
+      const dd = { x: dir.x * Math.cos(ang) - dir.y * Math.sin(ang), y: dir.x * Math.sin(ang) + dir.y * Math.cos(ang) };
+      spikes.push({ ...growSpike(b, dd, len * lf, spike.baseWidth * ws, L.ow, spike.bend * (ws < 1 ? 0.8 : 1), e ? d.fillRgb : null), ow: L.ow * (0.7 + 0.3 * ws), oc: L.oc });
+    };
+    if (spike.cluster >= 2) one({ x: ep.x + perp.x * spike.baseWidth * 0.95, y: ep.y + perp.y * spike.baseWidth * 0.95 }, 0.24, 0.62, 0.72);
+    if (spike.cluster >= 3) one({ x: ep.x - perp.x * spike.baseWidth * 0.95, y: ep.y - perp.y * spike.baseWidth * 0.95 }, -0.24, 0.48, 0.58);
+    one(ep, 0, 1, 1);
+  }
+  if (!spikes.length) return null;
+  return { kind: 'GROW', fillColor: fillHex, outlineColor: spike.outlineColor, opacity: spike.opacity, spikes };
+}
+/** Outward direction of the shape near q: away from the centre of the fill-coloured pixels around it. */
+function outwardNormal(q, fill) {
+  const R = 22; let sx = 0, sy = 0, n = 0;
+  for (let y = -R; y <= R; y += 2) for (let x = -R; x <= R; x += 2) { if (x * x + y * y > R * R) continue; if (cdist(px(q.x + x, q.y + y), fill) <= TOL) { sx += x; sy += y; n++; } }
+  if (n < 4) return null;
+  const l = Math.hypot(sx, sy); if (l < 1e-3) return null;
+  return { x: -sx / l, y: -sy / l };
 }
 function buildShock(o, p, auto) {
   const dx = p.x - o.x, dy = p.y - o.y, dist = Math.hypot(dx, dy);
@@ -255,8 +382,25 @@ function render(ctx, it) {
   ctx.save();
   ctx.globalAlpha *= it.opacity ?? 1;
   if (it.kind === 'MOTION') {
-    const wFn = it.taper === 'whip' ? (t, m) => m * Math.pow(1 - t, 0.85) : (t, m) => m * Math.pow(Math.sin(Math.PI * t), 0.75);
-    for (const s of it.strokes) ribbon(ctx, s.pts, (t) => wFn(t, s.maxWidth), it.color);
+    const prof = it.peak != null ? peakProfile(it.peak) : it.taper === 'whip' ? (t) => Math.pow(1 - t, 0.85) : (t) => Math.pow(Math.sin(Math.PI * t), 0.75);
+    for (const s of it.strokes) {
+      const a = s.pts[0], b = s.pts[s.pts.length - 1];
+      if (it.edge) ribbonSide(ctx, s.pts, (t) => s.maxWidth * prof(t) + (prof(t) > 0.02 ? 3.5 : 0), it.flat, fadeGrad(ctx, a, b, it.edge, it.fade));
+      ribbonSide(ctx, s.pts, (t) => s.maxWidth * prof(t), it.flat, fadeGrad(ctx, a, b, it.color, it.fade));
+    }
+  } else if (it.kind === 'GROW') {
+    for (const sp of it.spikes) {
+      ctx.beginPath(); ctx.moveTo(sp.bL.x, sp.bL.y);
+      ctx.quadraticCurveTo(sp.cL.x, sp.cL.y, sp.tip.x, sp.tip.y);
+      ctx.quadraticCurveTo(sp.cR.x, sp.cR.y, sp.bR.x, sp.bR.y);
+      ctx.closePath(); ctx.fillStyle = it.fillColor; ctx.fill();
+      if (sp.ow > 0 && sp.oc !== null) {
+        ctx.beginPath(); ctx.moveTo(sp.sideL[0].x, sp.sideL[0].y);
+        for (const q of sp.sideL) ctx.lineTo(q.x, q.y);
+        for (let i = sp.sideR.length - 1; i >= 0; i--) ctx.lineTo(sp.sideR[i].x, sp.sideR[i].y);
+        ctx.lineWidth = sp.ow; ctx.lineJoin = 'round'; ctx.lineCap = 'butt'; ctx.strokeStyle = sp.oc || it.outlineColor; ctx.stroke();
+      }
+    }
   } else if (it.kind === 'SMEAR') {
     const pts = it.pts, wFn = it.taper === 'dual' ? (t) => it.maxWidth * Math.pow(Math.sin(Math.PI * t), 0.65) : (t) => it.maxWidth * Math.pow(1 - t, 0.72);
     const { L, R } = edges(pts, wFn), a = pts[0], b = pts[pts.length - 1];
@@ -293,9 +437,9 @@ function render(ctx, it) {
 }
 
 function build(d, p) {
-  if (mode === 'MOTION') return d.pts.length > 1 ? buildMotion(d.pts) : null;
+  if (mode === 'MOTION') return d.pts.length > 1 ? buildMotion(d.pts, d.fill) : null;
   if (mode === 'SMEAR') return d.pts.length > 1 ? buildSmear(d.pts, d.fill) : null;
-  if (mode === 'SPIKES') return buildSpikes(d.start, p, d.fill);
+  if (mode === 'SPIKES') return spike.style === 'grow' ? buildGrow(d, p) : buildSpikes(d.start, p, d.fill);
   if (mode === 'SHOCKWAVE') return buildShock(d.start, p, d.fill);
   if (mode === 'TREMBLE') return d.pts.length > 2 ? buildTremble(d.pts) : null;
   return null;
@@ -339,13 +483,15 @@ export const fxTool = {
     let fill = null;
     if (mode === 'SMEAR') fill = smear.autoSample ? samplePatch(p) || smear.manualColor : smear.manualColor;
     if (mode === 'SHOCKWAVE') fill = autoContrast(p);
+    if (mode === 'MOTION' && motion.colorMode === 'start') fill = samplePatch(p, 3, 0) || motion.color;
     drag = { start: p, pts: [p], fill };
+    if (mode === 'SPIKES' && spike.style === 'grow') { snapPixels(); drag.fillRgb = fillAt(p); }
   },
   onMove(p) {
     if (!drag) return;
     const last = drag.pts[drag.pts.length - 1];
     if (Math.hypot(p.x - last.x, p.y - last.y) > 1.5) drag.pts.push(p);
-    if (mode === 'SPIKES') {
+    if (mode === 'SPIKES' && spike.style !== 'grow') {
       const dx = p.x - drag.start.x, dy = p.y - drag.start.y, l = Math.hypot(dx, dy) || 1;
       drag.fill = spike.autoFill ? sampleInterior(drag.start, { x: dx / l, y: dy / l }) : spike.fillColor;
     }
@@ -354,7 +500,7 @@ export const fxTool = {
   onUp(p) {
     if (!drag) return;
     const it = build(drag, p);
-    drag = null; preview = null;
+    drag = null; preview = null; pix = null;
     if (it) items.push(it);
     hud(); E.refreshOptions();
   },
@@ -377,13 +523,30 @@ export const fxTool = {
     const u = (o, k) => (v) => { o[k] = v; save(); };
     const color = (label, o, k) => h('div.row', h('span.small.muted.grow', label), colorSlot(`fx:${mode}:${k}`, o[k], u(o, k), `${label} colour`));
     const box = h('div.col');
-    if (mode === 'MOTION') box.append(color('Ink', motion, 'color'), h('div.row', seg([['dual', 'Thin–thick–thin'], ['whip', 'Thick → thin']], motion.taper, u(motion, 'taper'))),
+    const re = (o, k) => (v) => { o[k] = v; save(); E.refreshPanel(); };
+    if (mode === 'MOTION') box.append(h('div.row', h('span.small.muted', 'Colour'), seg([['ink', 'Ink'], ['start', 'From start point']], motion.colorMode, re(motion, 'colorMode'))),
+      motion.colorMode === 'start' ? switchEl('Darker edge', motion.darkEdge, u(motion, 'darkEdge')) : color('Ink', motion, 'color'),
+      slider('Fade toward the tail', 0, 1, 0.05, motion.fade, u(motion, 'fade')),
+      slider('Thickest point (start … end)', 0, 1, 0.05, motion.peak, u(motion, 'peak')),
+      h('div.row', h('span.small.muted', { title: 'Seen in the direction you drag' }, 'Straight edge'), seg([['center', 'Centred'], ['left', 'Left'], ['right', 'Right']], motion.flat, u(motion, 'flat'))),
+      h('div.row', h('span.small.muted', 'Echo lines start'), seg([['staggered', 'Staggered'], ['together', 'Together']], motion.echoStart, u(motion, 'echoStart'))),
       slider('Width', 1, 30, 0.5, motion.maxWidth, u(motion, 'maxWidth')), slider('Echo lines', 1, 6, 1, motion.echoes, u(motion, 'echoes')), slider('Spacing', 2, 40, 1, motion.echoSpacing, u(motion, 'echoSpacing')), slider('Opacity', 0.05, 1, 0.01, motion.opacity, u(motion, 'opacity')));
     if (mode === 'SMEAR') box.append(switchEl('Sample colour automatically', smear.autoSample, u(smear, 'autoSample')), color('Manual colour', smear, 'manualColor'),
       h('div.row', seg([['tail', 'Tail'], ['dual', 'Dual']], smear.taper, u(smear, 'taper'))), switchEl('Open base', smear.openBase, u(smear, 'openBase')),
       slider('Width', 4, 120, 1, smear.maxWidth, u(smear, 'maxWidth')), slider('Outline', 0, 10, 0.5, smear.outlineWidth, u(smear, 'outlineWidth')), slider('Tip fade', 0, 1, 0.05, smear.tipFade, u(smear, 'tipFade')), slider('Opacity', 0.05, 1, 0.01, smear.opacity, u(smear, 'opacity')));
-    if (mode === 'SPIKES') box.append(switchEl('Sample fill automatically', spike.autoFill, u(spike, 'autoFill')), color('Fill', spike, 'fillColor'), color('Outline', spike, 'outlineColor'),
-      slider('Base width', 4, 80, 1, spike.baseWidth, u(spike, 'baseWidth')), slider('Outline', 0, 12, 0.5, spike.outlineWidth, u(spike, 'outlineWidth')), slider('Bend', -0.6, 0.6, 0.05, spike.bend, u(spike, 'bend')), slider('Cluster', 1, 3, 1, spike.cluster, u(spike, 'cluster')), slider('Opacity', 0.05, 1, 0.01, spike.opacity, u(spike, 'opacity')));
+    if (mode === 'SPIKES') {
+      box.append(h('div.row', h('span.small.muted', 'Shape'), seg([['grow', 'Grow from shape'], ['free', 'Free']], spike.style, re(spike, 'style'))));
+      if (spike.style === 'grow') {
+        box.append(h('div.row', h('span.small.muted', 'Placement'), seg([['one', 'One at a time'], ['row', 'Row along outline']], spike.place, re(spike, 'place'))),
+          switchEl('Fill and outline from the image', spike.fromImage, re(spike, 'fromImage')));
+        if (!spike.fromImage) box.append(color('Fill', spike, 'fillColor'), color('Outline', spike, 'outlineColor'), slider('Outline', 0, 12, 0.5, spike.outlineWidth, u(spike, 'outlineWidth')));
+        box.append(slider('Width at base', 4, 80, 1, spike.baseWidth, u(spike, 'baseWidth')));
+        if (spike.place === 'row') box.append(slider('Spacing', 8, 120, 1, spike.rowSpacing, u(spike, 'rowSpacing')), slider('Length', 8, 200, 1, spike.rowLength, u(spike, 'rowLength')), slider('Length variation', 0, 1, 0.05, spike.lengthVar, u(spike, 'lengthVar')));
+        else box.append(slider('Cluster', 1, 3, 1, spike.cluster, u(spike, 'cluster')));
+        box.append(slider('Bend', -0.6, 0.6, 0.05, spike.bend, u(spike, 'bend')), slider('Opacity', 0.05, 1, 0.01, spike.opacity, u(spike, 'opacity')));
+      } else box.append(switchEl('Sample fill automatically', spike.autoFill, u(spike, 'autoFill')), color('Fill', spike, 'fillColor'), color('Outline', spike, 'outlineColor'),
+        slider('Base width', 4, 80, 1, spike.baseWidth, u(spike, 'baseWidth')), slider('Outline', 0, 12, 0.5, spike.outlineWidth, u(spike, 'outlineWidth')), slider('Bend', -0.6, 0.6, 0.05, spike.bend, u(spike, 'bend')), slider('Cluster', 1, 3, 1, spike.cluster, u(spike, 'cluster')), slider('Opacity', 0.05, 1, 0.01, spike.opacity, u(spike, 'opacity')));
+    }
     if (mode === 'SHOCKWAVE') box.append(h('div.row', seg([['zigzag', 'Zig-zag fan'], ['detached', 'Rays']], shock.subStyle, u(shock, 'subStyle'))),
       h('div.row', seg([['auto', 'Auto'], ['white', 'White'], ['black', 'Black'], ['custom', 'Custom']], shock.colorMode, u(shock, 'colorMode'))), color('Custom', shock, 'customColor'), switchEl('Contrast halo', shock.halo, u(shock, 'halo')),
       slider('Spread °', 20, 360, 5, shock.spreadDeg, u(shock, 'spreadDeg')), slider('Count', 2, 30, 1, shock.count, u(shock, 'count')), slider('Inner gap', 0, 120, 1, shock.innerGap, u(shock, 'innerGap')),
