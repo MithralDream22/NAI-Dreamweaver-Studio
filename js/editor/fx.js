@@ -27,7 +27,7 @@ const MODES = [
   ['TREMBLE', '📳', 'Tremble', 'Drag alongside a shaking limb or outline to add vibration marks.'],
 ];
 
-let items = [], preview = null, drag = null, seeds = [], hover = null, lastDir = { x: -1, y: 0 };
+let items = [], preview = null, drag = null, seeds = [], hover = null, hoverRef = null, lastDir = { x: -1, y: 0 };
 
 // ------------------------------------------------------------------ colour helpers
 const hexA = (hex, a) => { const { r, g, b } = hexToRgb(hex); return `rgba(${r},${g},${b},${a})`; };
@@ -504,8 +504,19 @@ export const fxTool = {
     }
     preview = build(drag, p);
   },
-  onHover(p) { hover = p; if (mode === 'MOTION') E.requestDraw(); },
-  onLeave() { hover = null; E.requestDraw(); },
+  onHover(p) {
+    // the hover preview turns with the mouse: it points the way the pointer is moving (smoothed, so it doesn't jitter)
+    if (hover && mode === 'MOTION') {
+      const dx = p.x - hoverRef.x, dy = p.y - hoverRef.y, l = Math.hypot(dx, dy), min = 4 / Math.max(0.2, E.view?.zoom || 1);
+      if (l > min) {
+        const nx = lastDir.x * 0.6 + (dx / l) * 0.4, ny = lastDir.y * 0.6 + (dy / l) * 0.4, nl = Math.hypot(nx, ny);
+        if (nl > 1e-3) lastDir = { x: nx / nl, y: ny / nl };
+        hoverRef = p;
+      }
+    } else hoverRef = p;
+    hover = p; if (mode === 'MOTION') E.requestDraw();
+  },
+  onLeave() { hover = null; hoverRef = null; E.requestDraw(); },
   onUp(p) {
     if (!drag) return;
     if (mode === 'MOTION' && drag.pts.length > 1) { const a = drag.pts[Math.max(0, drag.pts.length - 6)], dx = p.x - a.x, dy = p.y - a.y, l = Math.hypot(dx, dy); if (l > 3) lastDir = { x: dx / l, y: dy / l }; }
@@ -525,7 +536,7 @@ export const fxTool = {
     for (const it of items) render(ctx, it);
     if (preview) render(ctx, preview);
     else if (mode === 'MOTION' && hover && !drag) {
-      // hover preview: a short ghost of the lines, heading the way the last stroke went
+      // hover preview: a short ghost of the lines, heading the way the mouse is moving
       if (seeds.length < 8) seeds = Array.from({ length: 64 }, () => 0.5);
       const len = Math.max(50, motion.maxWidth * 10, motion.echoSpacing * motion.echoes * 1.5) / Math.max(0.2, E.view?.zoom || 1);
       const pts = [hover, { x: hover.x + lastDir.x * len, y: hover.y + lastDir.y * len }];
