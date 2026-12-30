@@ -27,7 +27,7 @@ const MODES = [
   ['TREMBLE', '📳', 'Tremble', 'Drag alongside a shaking limb or outline to add vibration marks.'],
 ];
 
-let items = [], preview = null, drag = null, seeds = [];
+let items = [], preview = null, drag = null, seeds = [], hover = null, lastDir = { x: -1, y: 0 };
 
 // ------------------------------------------------------------------ colour helpers
 const hexA = (hex, a) => { const { r, g, b } = hexToRgb(hex); return `rgba(${r},${g},${b},${a})`; };
@@ -158,18 +158,25 @@ function buildMotion(raw, startColor) {
     let pts;
     if (motion.echoStart === 'together') {
       // every echo starts on the same cross line at the same width; lengths differ, so shorter ones taper out sooner
-      const side = i % 2 ? 1 : -1, rank = Math.ceil(i / 2);
+      const { side, rank } = echoPlace(i);
       const full = i === 0 ? sm : offsetLine(sm, side * rank * motion.echoSpacing);
       const keep = i === 0 ? 1 : Math.max(0.25, 1 - rank * 0.2 - (seeds[i] - 0.5) * 0.16);
       pts = full.slice(0, Math.max(2, Math.round(full.length * keep)));
       if (pts.length >= 2) strokes.push({ pts, maxWidth: motion.maxWidth });
     } else {
-      pts = i === 0 ? sm : offsetLine(sm, i * motion.echoSpacing, i * 0.12);
+      const { side, rank } = echoPlace(i);
+      pts = i === 0 ? sm : offsetLine(sm, side * rank * motion.echoSpacing, rank * 0.12);
       if (pts.length >= 2) strokes.push({ pts, maxWidth: motion.maxWidth * Math.pow(0.84, i) });
     }
   }
   const color = motion.colorMode === 'start' ? startColor || motion.color : motion.color;
-  return { kind: 'MOTION', color, edge: motion.colorMode === 'start' && motion.darkEdge ? darker(color) : null, peak: motion.peak, flat: motion.flat, fade: motion.fade, opacity: motion.opacity, strokes };
+  return { kind: 'MOTION', color, edge: motion.colorMode === 'start' && motion.darkEdge ? darker(color) : null, peak: motion.peak, flat: 'center', fade: motion.fade, opacity: motion.opacity, strokes };
+}
+/** Where echo line i goes: the line under the cursor is i = 0; the others go to its left, its right, or alternate (seen in the drag direction). */
+function echoPlace(i) {
+  if (motion.flat === 'left') return { side: -1, rank: i };
+  if (motion.flat === 'right') return { side: 1, rank: i };
+  return { side: i % 2 ? 1 : -1, rank: Math.ceil(i / 2) };
 }
 /** Width profile with its thickest point at `peak` (0 = start, 1 = end). */
 function peakProfile(peak) {
@@ -497,8 +504,11 @@ export const fxTool = {
     }
     preview = build(drag, p);
   },
+  onHover(p) { hover = p; if (mode === 'MOTION') E.requestDraw(); },
+  onLeave() { hover = null; E.requestDraw(); },
   onUp(p) {
     if (!drag) return;
+    if (mode === 'MOTION' && drag.pts.length > 1) { const a = drag.pts[Math.max(0, drag.pts.length - 6)], dx = p.x - a.x, dy = p.y - a.y, l = Math.hypot(dx, dy); if (l > 3) lastDir = { x: dx / l, y: dy / l }; }
     const it = build(drag, p);
     drag = null; preview = null; pix = null;
     if (it) items.push(it);
@@ -511,7 +521,18 @@ export const fxTool = {
     if (e.key === 'Escape' && items.length) { items = []; hud(); E.requestDraw(); return true; }
     return false;
   },
-  drawOverlay(ctx) { for (const it of items) render(ctx, it); if (preview) render(ctx, preview); },
+  drawOverlay(ctx) {
+    for (const it of items) render(ctx, it);
+    if (preview) render(ctx, preview);
+    else if (mode === 'MOTION' && hover && !drag) {
+      // hover preview: a short ghost of the lines, heading the way the last stroke went
+      if (seeds.length < 8) seeds = Array.from({ length: 64 }, () => 0.5);
+      const len = Math.max(50, motion.maxWidth * 10, motion.echoSpacing * motion.echoes * 1.5) / Math.max(0.2, E.view?.zoom || 1);
+      const pts = [hover, { x: hover.x + lastDir.x * len, y: hover.y + lastDir.y * len }];
+      const it = buildMotion(pts, motion.colorMode === 'start' ? samplePatch(hover, 3, 0) : null);
+      if (it) { ctx.save(); ctx.globalAlpha *= 0.5; render(ctx, it); ctx.restore(); }
+    }
+  },
   options(el) {
     el.append(h('div.opt-group', MODES.map(([id, ic, short, hint]) => h('button.opt-btn.wide' + (mode === id ? '.on' : ''), { title: hint, on: { click: () => { mode = id; save(); E.refreshPanel(); } } }, ic + ' ' + short))),
       h('span.opt-sep'));
@@ -528,7 +549,7 @@ export const fxTool = {
       motion.colorMode === 'start' ? switchEl('Darker edge', motion.darkEdge, u(motion, 'darkEdge')) : color('Ink', motion, 'color'),
       slider('Fade toward the tail', 0, 1, 0.05, motion.fade, u(motion, 'fade')),
       slider('Thickest point (start … end)', 0, 1, 0.05, motion.peak, u(motion, 'peak')),
-      h('div.row', h('span.small.muted', { title: 'Seen in the direction you drag' }, 'Straight edge'), seg([['center', 'Centred'], ['left', 'Left'], ['right', 'Right']], motion.flat, u(motion, 'flat'))),
+      h('div.row', h('span.small.muted', { title: 'Which side of the line under the cursor the shorter echo lines go, seen in the direction you drag' }, 'Echo lines on'), seg([['center', 'Both sides'], ['left', 'Left'], ['right', 'Right']], motion.flat, u(motion, 'flat'))),
       h('div.row', h('span.small.muted', 'Echo lines start'), seg([['staggered', 'Staggered'], ['together', 'Together']], motion.echoStart, u(motion, 'echoStart'))),
       slider('Width', 1, 30, 0.5, motion.maxWidth, u(motion, 'maxWidth')), slider('Echo lines', 1, 6, 1, motion.echoes, u(motion, 'echoes')), slider('Spacing', 2, 40, 1, motion.echoSpacing, u(motion, 'echoSpacing')), slider('Opacity', 0.05, 1, 0.01, motion.opacity, u(motion, 'opacity')));
     if (mode === 'SMEAR') box.append(switchEl('Sample colour automatically', smear.autoSample, u(smear, 'autoSample')), color('Manual colour', smear, 'manualColor'),
