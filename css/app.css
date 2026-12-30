@@ -677,3 +677,5 @@ kbd.big { font-size: 15px; padding: 2px 8px; }
 .atp-off { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .atp-modal .modal-foot input[type=range] { width: 110px; }
 .hist-head .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.toggle.on { background: color-mix(in srgb, var(--accent) 30%, var(--field)); border-color: var(--accent); }
+.mask-snap { gap: 4px; }

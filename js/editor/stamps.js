@@ -2,9 +2,10 @@
 
 import { h, clear, toast, uid, promptDialog, confirmDialog, popupMenu, blobToCanvas, canvasToBlob, thumbBlob, downloadBlob, pickFiles, lsGet, lsSet, makeCanvas } from '../util.js';
 import * as db from '../db.js';
+import { seg } from '../ui/widgets.js';
 
 let E = null;
-const ui = Object.assign({ folder: '', sort: 'new', q: '', folders: [] }, lsGet('ndws.stamps.ui', {}));
+const ui = Object.assign({ folder: '', sort: 'new', q: '', folders: [], placeAs: 'stamp' }, lsGet('ndws.stamps.ui', {}));
 const saveUi = () => lsSet('ndws.stamps.ui', ui);
 let cache = null, armed = null;
 const urls = new Map();
@@ -22,16 +23,34 @@ export async function saveStampFromCanvas(canvas, name) {
 }
 
 /** Place a stamp as its own object layer (armed: stay in the stamp tool to place more copies). */
-async function place(rec, at) {
+async function place(rec, at, as = ui.placeAs) {
   const c = await blobToCanvas(rec.blob);
+  if (as === 'inset') {
+    // a Reference Inset: a stamp named so, with an optional thin black border; "reference inset" joins the prompt
+    const o = E.addObjectLayer(c, { name: 'Reference Inset', sub: 'inset', cx: at?.x, cy: at?.y, tool: at ? false : 'move', label: 'Add Reference Inset' });
+    o.insetBorder = true; o.insetBorderWidth = 3;
+    E.changed(); E.requestDraw(); E.refreshPanel?.();
+    return;
+  }
   E.addObjectLayer(c, { name: rec.name, sub: 'stamp', cx: at?.x, cy: at?.y, tool: at ? false : 'move', label: 'Place stamp' });
+}
+/** Image files → new stamps (in the open folder). */
+async function addImageFiles(files) {
+  let n = 0;
+  for (const f of files) {
+    if (!f.type.startsWith('image/')) continue;
+    try { await saveStampFromCanvas(await blobToCanvas(f), f.name.replace(/\.[^.]+$/, '').slice(0, 40)); n++; }
+    catch { toast('Could not read ' + f.name, { kind: 'error' }); }
+  }
+  if (n > 1) toast(`Added ${n} stamps.`, { kind: 'ok' });
+  E.refreshPanel();
 }
 
 async function update(rec, patch) { Object.assign(rec, patch); await db.put('stamps', rec); E.refreshPanel(); }
 
 export const stampsTool = {
   id: 'stamps', icon: '⭐', label: 'Stamp Library', short: 'Stamps', key: 'S', cursor: 'copy', allowMouse: true, sepAfter: true,
-  help: 'Click a stamp to place it as a new layer, or arm it (pink border) and click the canvas to place copies. Save stamps from a selection (Select tool) or from a layer (Layers ⋯ menu).',
+  help: 'Click a stamp to place it as a new layer (or as a Reference Inset), or arm it (pink border) and click the canvas to place copies. Save stamps from a selection (Select tool), from a layer (Layers ⋯ menu) or from an image file.',
   init(e) { E = e; },
   onDown(p) { if (armed) place(armed, p); else toast('Pick a stamp in the panel first.'); },
   panel(el) {
@@ -78,6 +97,8 @@ export const stampsTool = {
           { label: s.fav ? '☆ Unfavourite' : '★ Favourite', fn: () => update(s, { fav: !s.fav }) },
           ...folders.filter((f) => f !== s.folder).map((f) => ({ label: '→ ' + f, fn: () => update(s, { folder: f }) })),
           s.folder ? { label: '→ (no folder)', fn: () => update(s, { folder: '' }) } : null,
+          { label: '⭐ Place as stamp', fn: () => place(s, null, 'stamp') },
+          { label: '🔲 Add as Reference Inset', fn: () => place(s, null, 'inset') },
           { label: 'Arm for clicking on the canvas', fn: () => { armed = s; drawGrid(); } },
           { sep: true },
           { label: 'Delete', danger: true, fn: async () => { if (await confirmDialog(`Delete stamp “${s.name}”?`, 'Delete', true)) { await db.del('stamps', s.id); cache = cache.filter((x) => x !== s); E.refreshPanel(); } } },
@@ -87,12 +108,16 @@ export const stampsTool = {
         h('div.row.wrap', chip('', 'All'), chip('★', '★ Favourites'), ...folders.map((f) => chip(f, '📁 ' + f)),
           h('button.chip', { on: { click: async () => { const n = await promptDialog('New folder'); if (n) { ui.folders.push(n); ui.folder = n; saveUi(); E.refreshPanel(); } } } }, '＋ Folder')),
         h('div.row', search, h('button.btn.small', { title: 'Sort', on: { click: () => { ui.sort = ui.sort === 'new' ? 'name' : 'new'; saveUi(); drawGrid(); } } }, ui.sort === 'new' ? 'Newest' : 'A–Z')),
+        h('div.row', h('span.small.muted', 'Place as'), seg([['stamp', '⭐ Stamp'], ['inset', '🔲 Reference Inset']], ui.placeAs, (v) => { ui.placeAs = v; saveUi(); })),
         grid,
+        h('button.btn.small', { title: 'Add PNG, JPEG or WebP files as stamps (or drop them on the stamps)', on: { click: async () => addImageFiles(await pickFiles('image/*', true)) } }, '🖼️ Add image file as stamp…'),
         h('div.row.wrap',
           h('button.btn.small', { on: { click: () => exportStamps(all) } }, '⤓ Export'),
           h('button.btn.small', { on: { click: importStamps } }, '⤒ Import'),
           armed ? h('button.btn.small', { on: { click: () => { armed = null; drawGrid(); E.refreshPanel(); } } }, 'Disarm') : null),
         h('p.small.muted', 'Drag a stamp onto a folder chip to file it. Right-click for more.'));
+      grid.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+      grid.addEventListener('drop', (e) => { const fs = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')); if (fs.length) { e.preventDefault(); addImageFiles(fs); } });
       drawGrid();
     })();
   },

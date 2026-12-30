@@ -258,13 +258,38 @@ export function drawObj(ctx, o) {
     if ((dx || dy || o.withOutside) && o.outside) ctx.drawImage(o.outside.canvas, o.outside.x + dx, o.outside.y + dy);
     ctx.restore(); return;
   }
-  if (o.corners) { drawPerspectiveWarp(ctx, o.canvas, o.corners); ctx.restore(); return; }
+  if (o.corners) { drawPerspectiveWarp(ctx, o.canvas, o.corners); if (o.insetBorder) insetBorder(ctx, o, o.corners); ctx.restore(); return; }
+  ctx.save();
   ctx.translate(o.cx, o.cy);
   ctx.rotate(o.rot);
   ctx.scale(o.sx, o.sy);
   ctx.drawImage(o.canvas, -o.canvas.width / 2, -o.canvas.height / 2);
   ctx.restore();
+  if (o.insetBorder) {
+    const w = o.canvas.width / 2, hh = o.canvas.height / 2, c = Math.cos(o.rot), sn = Math.sin(o.rot);
+    insetBorder(ctx, o, [[-w, -hh], [w, -hh], [w, hh], [-w, hh]].map(([x, y]) => ({ x: o.cx + x * o.sx * c - y * o.sy * sn, y: o.cy + x * o.sx * sn + y * o.sy * c })));
+  }
+  ctx.restore();
 }
+/** Reference Inset: a thin black frame along the inset's edges (drawn inside them, in document pixels). */
+function insetBorder(ctx, o, pts) {
+  const lw = o.insetBorderWidth || 3;
+  const cx = pts.reduce((a, p) => a + p.x, 0) / 4, cy = pts.reduce((a, p) => a + p.y, 0) / 4;
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.beginPath();
+  pts.forEach((p, i) => {   // pull each corner half a line width towards the centre, so the frame sits inside
+    const d = Math.hypot(p.x - cx, p.y - cy) || 1, k = (lw / 2) * Math.SQRT2 / d;
+    const x = p.x + (cx - p.x) * k, y = p.y + (cy - p.y) * k;
+    if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+  });
+  ctx.closePath();
+  ctx.lineWidth = lw; ctx.lineJoin = 'miter'; ctx.strokeStyle = '#000';
+  ctx.stroke();
+  ctx.restore();
+}
+/** Is a Reference Inset showing (visible, and its group too)? Then "reference inset" joins the prompt. */
+E.hasVisibleInset = () => !!E.doc?.layers.some((L) => L.sub === 'inset' && L.visible && (!L.group || E.group(L.group)?.visible !== false));
 // ------------------------------------------------------------------ pixels outside the canvas
 // A pixel layer's canvas covers the image. Pixels moved past the edge are not thrown away: they are kept
 // in L.outside = { canvas, x, y } (the doc area of it stays clear) and come back when moved in again.
@@ -1032,6 +1057,7 @@ async function runGenerate() {
   toast(mask ? 'Result added to the 🎭 Inpaint results group. Show older results to compare; ⤓ Merge puts the visible one into the background.' : 'Result added as a new layer on top. Hide it to compare.', { kind: 'ok', ms: 4500 });
 }
 E.generate = runGenerate;
+gen.setPromptExtras(() => (root && !root.hidden && E.hasVisibleInset() ? ['reference inset'] : []));
 
 /** Runs fn with every inpaint results group switched off, then restores their visibility. */
 function withInpaintGroupsOff(fn) {
@@ -1192,7 +1218,7 @@ export function openEditor({ canvas, mask = null, sourceId = null, meta = null, 
   updateUndoButtons();
   E.tool?.deactivate?.();
   E.tool = null;
-  setTool(mask ? 'mask' : 'brush', { show: false });
+  setTool('mask', { show: false });   // the canvas opens on the inpaint mask tool
   sidebarCanvas.enter({ card: promptPanel.el, toolPanel, costInfo: () => promptPanel.costInfo(), generate: () => runGenerate() });
   promptPanel.open(); syncSidebar();
   E.refreshPanel();

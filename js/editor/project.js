@@ -42,7 +42,7 @@ export async function projectBytes(E) {
     const box = { x: box0.x + ox, y: box0.y + oy, w: box0.w, h: box0.h };
     const info = { id: L.id, kind: L.kind, name: L.name, group: L.group || null };
     if (L.kind === 'object') {
-      Object.assign(info, { sub: L.sub, params: L.params || null, cx: L.cx, cy: L.cy, sx: L.sx, sy: L.sy, rot: L.rot, corners: L.corners || null });
+      Object.assign(info, { sub: L.sub, params: L.params || null, cx: L.cx, cy: L.cy, sx: L.sx, sy: L.sy, rot: L.rot, corners: L.corners || null, insetBorder: L.insetBorder || undefined, insetBorderWidth: L.insetBorderWidth || undefined });
       if (!L.params) info.src = await canvasB64(L.canvas);   // pasted images / stamps keep their original pixels
     }
     layers.push({
@@ -79,7 +79,7 @@ export async function openProjectBytes(bytes, { newRasterLayer, makeObj }) {
         if (info.sub === 'text' && info.params) cv = renderText(info.params);
         else if (info.sub === 'shape' && info.params) cv = renderShape(info.params);
         else if (info.src) cv = await b64Canvas(info.src);
-        if (cv) L = makeObj(cv, info.cx, info.cy, { id: info.id || uid(), sub: info.sub, params: info.params, sx: info.sx, sy: info.sy, rot: info.rot, corners: info.corners });
+        if (cv) L = makeObj(cv, info.cx, info.cy, { id: info.id || uid(), sub: info.sub, params: info.params, sx: info.sx, sy: info.sy, rot: info.rot, corners: info.corners, insetBorder: !!info.insetBorder, insetBorderWidth: info.insetBorderWidth });
       } catch (e) { console.warn('object layer fell back to pixels', e); }
     }
     if (!L) {

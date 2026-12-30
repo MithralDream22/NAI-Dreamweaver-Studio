@@ -18,9 +18,9 @@ export const BLENDS = [
   ['hard-light', 'Hard light'], ['soft-light', 'Soft light'], ['difference', 'Difference'],
   ['hue', 'Hue'], ['saturation', 'Saturation'], ['color', 'Color'], ['luminosity', 'Luminosity'],
 ];
-const SUB_ICON = { image: '🖼', text: 'T', shape: '◆', stamp: '⭐', bubble: '💬' };
+const SUB_ICON = { image: '🖼', text: 'T', shape: '◆', stamp: '⭐', bubble: '💬', inset: '🔲' };
 const subOf = (L) => (L.sub === 'text' && L.params?.bubble ? 'bubble' : L.sub);
-const SUB_NAME = { text: 'Text', bubble: 'Speech bubble', shape: 'Shape', stamp: 'Stamp', image: 'Object' };
+const SUB_NAME = { text: 'Text', bubble: 'Speech bubble', shape: 'Shape', stamp: 'Stamp', image: 'Object', inset: 'Reference Inset' };
 
 // ------------------------------------------------------------------ layer commands
 
@@ -406,6 +406,7 @@ function layerProps(el, full) {
     } else el.append(h('p.small.muted', 'Perspective: drag the pink corner pins or the square edge handles. Shift keeps a corner on its diagonal. ⟲ Reset returns to a flat box.'));
     if (L.sub === 'text' || L.sub === 'shape') el.append(h('button.btn.small', { on: { click: () => E.setTool(subOf(L) === 'bubble' ? 'bubble' : L.sub === 'text' ? 'text' : 'shapes') } }, L.sub === 'text' ? '✎ Edit text & style' : '✎ Edit shape & style'));
   }
+  if (L.kind === 'object' && L.sub === 'inset') el.append(insetControls(L));
 }
 
 // ------------------------------------------------------------------ layers panel
@@ -592,6 +593,15 @@ function setVisible(L, v) {
 layerCmd.setVisible = setVisible;
 
 /** Right-click menu of a layer row. */
+/** Reference Inset: border switch and width; a note on the prompt tag. */
+function insetControls(L) {
+  const toggle = () => { E.layersChange(L.insetBorder ? 'Inset border off' : 'Inset border on', () => { L.insetBorder = !L.insetBorder; }); E.refreshPanel(); };
+  return h('div.col',
+    switchEl('Thin black border', !!L.insetBorder, toggle, 'A thin black frame around the inset'),
+    L.insetBorder ? slider('Border', 1, 12, 1, L.insetBorderWidth || 3, (v) => { E.coalesceStart('Inset border width'); L.insetBorderWidth = v; E.coalesce(); E.emit('pixels', L.id); E.changed(); E.requestDraw(); }, { unit: 'px' }) : null,
+    h('p.small.muted', 'While a Reference Inset is visible, “reference inset” is added to the prompt (unless it’s already there).'));
+}
+
 function layerMenu(L) {
   const obj = L.kind === 'object';
   const i = E.doc.layers.indexOf(L), below = E.doc.layers[i - 1];
@@ -602,6 +612,7 @@ function layerMenu(L) {
     { label: '⧉ Duplicate', fn: () => layerCmd.duplicate() },
     { label: L.visible ? '◌ Hide' : '👁 Show', fn: () => setVisible(L, !L.visible) },
     !obj ? { label: L.lockAlpha ? '🔓 Unlock transparency' : '🔒 Lock transparency', fn: () => E.layersChange('Alpha lock', () => { L.lockAlpha = !L.lockAlpha; }) } : null,
+    L.sub === 'inset' ? { label: L.insetBorder ? '▢ Remove the inset border' : '🔲 Thin black border', fn: () => E.layersChange('Inset border', () => { L.insetBorder = !L.insetBorder; }) } : null,
     { sep: true },
     { label: '⤓ Merge down', fn: () => layerCmd.mergeDown(), disabled: !below || below.group !== L.group },
     { label: '📁 New group from this layer', fn: () => layerCmd.groupNew() },

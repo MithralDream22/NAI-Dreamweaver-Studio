@@ -202,7 +202,7 @@ export function maskOp(op) {
 // ------------------------------------------------------------------ tool
 
 const TKEY = 'ndws.maskTool.v1';
-const ts = Object.assign({ mode: 'pen', size: 48 }, lsGet(TKEY, {}));
+const ts = Object.assign({ mode: 'pen', size: 48, snap: true, square: false }, lsGet(TKEY, {}));
 const saveTs = () => lsSet(TKEY, ts);
 let stroke = null, hover = null, strokeCv = null, previewCv = null;
 
@@ -233,11 +233,40 @@ function stepSize(dir) {
 
 /** Is the 8×8 block preview on? Brush hovers follow it too. */
 export const blocksView = () => !!view.blocks;
+
+const B = 8;
+/** The 8×8 blocks (as "i,j") a round (or square) brush of `size` at (x, y) touches, like NovelAI's site. */
+function blocksAt(x, y, size, square = false, out = new Set()) {
+  const r = Math.max(0.5, size / 2);
+  const W = E.doc?.w ?? Infinity, H = E.doc?.h ?? Infinity;
+  const c0 = Math.max(0, Math.floor((x - r) / B)), c1 = Math.min(Math.ceil(W / B) - 1, Math.floor((x + r - 1e-6) / B));
+  const r0 = Math.max(0, Math.floor((y - r) / B)), r1 = Math.min(Math.ceil(H / B) - 1, Math.floor((y + r - 1e-6) / B));
+  const before = out.size;
+  for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+    if (square) { out.add(i + ',' + j); continue; }
+    const nx = clamp(x, i * B, i * B + B), ny = clamp(y, j * B, j * B + B);   // nearest point of the block
+    if ((nx - x) ** 2 + (ny - y) ** 2 < r * r) out.add(i + ',' + j);
+  }
+  if (out.size === before && x >= 0 && y >= 0 && x < W && y < H) out.add(Math.floor(x / B) + ',' + Math.floor(y / B));
+  return out;
+}
+/** Fill the blocks a brush covers going from a to b (block-snapped stroke). */
+function blockSeg(x, a, b, size, square) {
+  const d = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(1, Math.ceil(d / Math.max(2, Math.min(B, size / 3))));
+  const on = new Set();
+  for (let k = 0; k <= n; k++) blocksAt(a.x + ((b.x - a.x) * k) / n, a.y + ((b.y - a.y) * k) / n, size, square, on);
+  for (const key of on) { const [i, j] = key.split(',').map(Number); x.fillRect(i * B, j * B, B, B); }
+}
+/** One stroke step: 8 px blocks (default, as NovelAI receives the mask) or a smooth round pen. */
+function paintSeg(x, a, b) {
+  if (ts.snap) blockSeg(x, a, b, ts.size, ts.square);
+  else seg2(x, a, b, ts.size);
+}
 /**
  * Outline of the 8×8 blocks a round brush of `size` at image point (x, y) would switch on —
  * any touched block counts, as when NovelAI receives the mask.
  */
-export function drawBlockCursor(ctx, E, x, y, size, color, dashed = false) {
+export function drawBlockCursor(ctx, E, x, y, size, color, dashed = false, square = false) {
   const r = Math.max(0.5, size / 2), B = 8;
   const W = E.doc?.w ?? Infinity, H = E.doc?.h ?? Infinity;
   const c0 = Math.max(0, Math.floor((x - r) / B)), c1 = Math.min(Math.ceil(W / B) - 1, Math.floor((x + r) / B));
@@ -245,6 +274,7 @@ export function drawBlockCursor(ctx, E, x, y, size, color, dashed = false) {
   if (c1 < c0 || r1 < r0) return;
   const on = new Set();
   for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+    if (square) { on.add(i + ',' + j); continue; }
     const nx = clamp(x, i * B, i * B + B), ny = clamp(y, j * B, j * B + B);   // nearest point of the block
     if ((nx - x) ** 2 + (ny - y) ** 2 < r * r) on.add(i + ',' + j);
   }
@@ -273,7 +303,7 @@ export function drawBlockCursor(ctx, E, x, y, size, color, dashed = false) {
 }
 
 export const maskTool = {
-  id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: () => (ts.mode === 'area' ? 'crosshair' : view.blocks ? 'crosshair' : outlineCursor(ts.size)),
+  id: 'mask', icon: '🎭', label: 'Inpaint mask', short: 'Mask', key: 'Q', cursor: () => (ts.mode === 'area' ? 'crosshair' : view.blocks || ts.snap ? 'crosshair' : outlineCursor(ts.size)),
   get help() { const k = hotkeys.keyText; return `Paint the area NovelAI should redraw. ${k('mask.toggle')} or ${k('eraser')} switches pen ⇄ eraser, ${k('sizeDown')} / ${k('sizeUp')} size, Shift+click for straight lines, the pen's eraser end erases. ${k('maskView')} shows the mask with other tools; ${k('tool.mask')} goes back to the previous tool. All keys: Settings → Hotkeys.`; },
   init(e) { E = e; E.editArea = editArea; E.areaEditing = areaEditing; E.on('mask', () => { if (E.tool?.id === 'mask' && !stroke) E.refreshPanel(); }); },
   onDown(pos, ev) {
@@ -287,7 +317,7 @@ export const maskTool = {
     const b = { x0: pos.x - r, y0: pos.y - r, x1: pos.x + r, y1: pos.y + r };
     const from = E.keys.shift && stroke === null && maskTool._last ? maskTool._last : pos;
     if (from !== pos) grow(b, from, r);
-    seg2(x, from, pos, ts.size);
+    paintSeg(x, from, pos);
     stroke = { erase, last: pos, b };
     maskTool._last = pos;
   },
@@ -296,8 +326,8 @@ export const maskTool = {
     if (ts.mode === 'area') { areaTool.onMove(pos, ev); return; }
     if (!stroke) return;
     const x = strokeCanvas().getContext('2d');
-    seg2(x, stroke.last, pos, ts.size);
-    grow(stroke.b, pos, ts.size / 2);
+    paintSeg(x, stroke.last, pos);
+    grow(stroke.b, pos, ts.size / 2 + B);
     stroke.last = pos;
     maskTool._last = pos;
   },
@@ -308,7 +338,7 @@ export const maskTool = {
     const s = stroke;
     stroke = null;
     if (!s) return;
-    const r = clampRect(s.b.x0 - 2, s.b.y0 - 2, s.b.x1 - s.b.x0 + 4, s.b.y1 - s.b.y0 + 4);
+    const r = clampRect(s.b.x0 - B - 2, s.b.y0 - B - 2, s.b.x1 - s.b.x0 + 2 * B + 4, s.b.y1 - s.b.y0 + 2 * B + 4);
     if (!r) return;
     const commit = E.beginEdit('mask', r);
     const ctx = E.doc.mask.getContext('2d');
@@ -332,7 +362,7 @@ export const maskTool = {
   },
   drawScreen(ctx) {
     if (!hover || ts.mode === 'area') return;
-    if (view.blocks) { drawBlockCursor(ctx, E, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser'); return; }
+    if (view.blocks || ts.snap) { drawBlockCursor(ctx, E, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser', ts.snap && ts.square); return; }
     drawOutline(ctx, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser');
   },
   statusText() { return `${ts.mode === 'eraser' ? 'mask eraser' : 'mask pen'} (${hotkeys.keyText('mask.toggle')})`; },
@@ -347,7 +377,7 @@ export const maskTool = {
       seg([['pen', '✏️ Pen'], ['eraser', '🧽 Eraser'], ['area', '🎯 Area']], ts.mode, setMode),
       h('kbd', { title: 'X: pen ⇄ eraser · A: edit the generation area' }, 'X'),
       maskDisplayButton('🎨 Display ▾'));
-    if (ts.mode !== 'area') el.append(sizeSlider());
+    if (ts.mode !== 'area') el.append(sizeSlider(), snapSwitches());
     el.append(
       h('button.btn.small', { title: 'Invert mask (Shift+I)', on: { click: () => maskOp('invert') } }, '⇆ Invert'),
       h('button.btn.small', { title: 'Mask everything', on: { click: () => maskOp('all') } }, '■ All'),
@@ -356,7 +386,7 @@ export const maskTool = {
   /** Small floating settings at the top left of the canvas. */
   node(el) {
     if (ts.mode === 'area') { el.append(h('span.small', '🎯 Drag the generation area'), h('button.btn.small', { on: { click: () => setMode('pen') } }, '✏️ Back to mask')); return; }
-    el.append(h('button.node-ic', { title: `${ts.mode === 'eraser' ? 'Eraser — click for the pen' : 'Pen — click for the eraser'} (${hotkeys.keyText('mask.toggle')})`, on: { click: () => setMode(ts.mode === 'eraser' ? 'pen' : 'eraser') } }, ts.mode === 'eraser' ? '🧽' : '✏️'), sizeSlider());
+    el.append(h('button.node-ic', { title: `${ts.mode === 'eraser' ? 'Eraser — click for the pen' : 'Pen — click for the eraser'} (${hotkeys.keyText('mask.toggle')})`, on: { click: () => setMode(ts.mode === 'eraser' ? 'pen' : 'eraser') } }, ts.mode === 'eraser' ? '🧽' : '✏️'), sizeSlider(), snapSwitches());
   },
   panel(el) {
     const has = gen.maskHasContent(E.doc.mask);
@@ -376,9 +406,17 @@ export const maskTool = {
         h('button.btn.small', { disabled: !hasSelection(), title: 'Add the current selection to the mask', on: { click: () => maskOp('fromSelection') } }, '⬚ + Selection'),
         h('button.btn.small', { disabled: !hasSelection(), title: 'Remove the current selection from the mask', on: { click: () => maskOp('subtractSelection') } }, '⬚ − Selection'),
         h('button.btn.small', { title: 'Mask everything that is painted on the active layer', on: { click: () => maskOp('fromLayer') } }, '🗂 From layer')),
-      h('p.small.muted', 'Hard pen at 100% — the mask is snapped to NovelAI\'s 8×8 grid anyway. H shows the mask while other tools are active.'));
+      h('p.small.muted', '8 px blocks: the pen fills whole 8×8 blocks, exactly what NovelAI receives (as on its website). Switch it off for a smooth pen; the mask is snapped to the grid when it is sent anyway. H shows the mask while other tools are active.'));
   },
 };
+
+/** "8 px blocks" and "Square" switches for the pen. */
+function snapSwitches() {
+  const set = (p) => { Object.assign(ts, p); saveTs(); E.refreshOptions(); E.refreshNode?.(); E.syncCursor?.(); E.requestDraw(); };
+  return h('span.row.mask-snap',
+    h('button.btn.small.toggle' + (ts.snap ? '.on' : ''), { title: 'Paint whole 8×8 blocks, the grid NovelAI reads the mask in (like its website)', 'aria-pressed': String(ts.snap), on: { click: () => set({ snap: !ts.snap }) } }, '▦ 8 px blocks'),
+    ts.snap ? h('button.btn.small.toggle' + (ts.square ? '.on' : ''), { title: 'Square brush (round when off)', 'aria-pressed': String(ts.square), on: { click: () => set({ square: !ts.square }) } }, '■ Square') : null);
+}
 
 // ------------------------------------------------------------------ hotkeys (Settings → Hotkeys)
 const onMask = (fn) => () => { if (E?.tool?.id !== 'mask') return false; fn(); };

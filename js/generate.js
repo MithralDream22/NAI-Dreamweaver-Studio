@@ -260,25 +260,43 @@ export function matchPresets(model, prompt, uc) {
  * Final base prompt / UC strings: furry prefix, quality tags, UC preset, and text-aware filtering.
  * raw = {prompt, uc} already expanded (styles, wildcards).
  */
-export function assemble(model, raw, { quality = true, qualityId = 'standard', ucPresetId = 'heavy', medium = false, furry = false } = {}) {
+/**
+ * NovelAI renders everything after "Text:" as lettering, so that part must stay at the very end of the
+ * prompt: {tags, sep, text} with tags = what comes before it (text '' when there is no Text: part).
+ */
+export function splitTextSection(prompt) {
+  const m = /^([\s\S]*?)([\s,.;]*)(\bText:[\s\S]*)$/i.exec(String(prompt || ''));
+  return m ? { tags: m[1], sep: m[2], text: m[3] } : { tags: String(prompt || ''), sep: '', text: '' };
+}
+const hasTag = (list, tag) => String(list).split(',').some((t) => t.trim().toLowerCase().replace(/_/g, ' ') === tag.toLowerCase());
+
+export function assemble(model, raw, { quality = true, qualityId = 'standard', ucPresetId = 'heavy', medium = false, furry = false, extraTags = [] } = {}) {
   const q = model.quality.find((x) => x.id === qualityId) || model.quality[0];
   const preset = model.uc.find((u) => u.id === (medium ? 'heavy' : ucPresetId)) || model.uc[0];
   const text = wantsText(raw.prompt);
   const suffix = text ? withoutTextTags(q?.suffix) : (q?.suffix || '');
   const presetText = text ? withoutTextTags(preset?.text) : (preset?.text || '');
-  let body = String(raw.prompt || '').trim().replace(/,\s*$/, '');
+  const parts = splitTextSection(String(raw.prompt || '').trim());
+  let body = parts.tags.trim().replace(/[,.]\s*$/, '');
   if (furry && !/^\s*fur dataset\b/i.test(body)) body = 'fur dataset' + (body ? ', ' + body : '');
-  const prompt = quality && suffix ? (body ? body + ', ' : '') + suffix : body;
+  // added tags (quality tags, "reference inset") go after the tags but before a "Text:" part, as on NovelAI's site
+  const added = [...extraTags.filter((t) => !hasTag(body, t)), ...(quality && suffix ? [suffix] : [])];
+  let prompt = [body, ...added].filter(Boolean).join(', ');
+  if (parts.text) prompt = prompt ? prompt + (parts.sep.trim() ? parts.sep.replace(/^\s+/, '') : '. ') + parts.text : parts.text;
   const uc = [presetText, raw.uc].filter((x) => x && x.trim()).join(', ');
   return { prompt, uc, ucPresetText: presetText, textMode: text };
 }
+
+/** Tags the canvas adds to the prompt right now (e.g. "reference inset" while a Reference Inset shows). */
+let promptExtras = () => [];
+export function setPromptExtras(fn) { promptExtras = fn || (() => []); }
 
 export function promptParts(g = state.gen, opts = {}) {
   const model = modelByKey(g.modelKey);
   // Medium effort can't be combined with Precise Reference: generate those at High effort
   const medium = model.effort && g.effort === 'medium' && !prActive(g, model, opts.inpaint);
   const raw = resolvePrompts(g, opts);
-  const a = assemble(model, raw, { quality: g.quality, qualityId: g.qualityId, ucPresetId: g.ucPreset, medium, furry: g.furry });
+  const a = assemble(model, raw, { quality: g.quality, qualityId: g.qualityId, ucPresetId: g.ucPreset, medium, furry: g.furry, extraTags: opts.noExtras ? [] : promptExtras() });
   return { model, ...a, medium, raw };
 }
 

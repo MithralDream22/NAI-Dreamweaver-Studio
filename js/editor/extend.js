@@ -32,8 +32,8 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
     const CW = CW0 * (1 + st.room), CH = CH0 * (1 + st.room);
     const cw = w0 * st.scale, ch = h0 * st.scale;              // the image, zoomed
     if (st.ox == null) { st.ox = (CW - cw) / 2; st.oy = (CH - ch) / 2; }
-    // an image smaller than the frame stays inside it; a bigger one always covers it (no gaps from cropping)
-    st.ox = clamp(st.ox, Math.min(0, CW - cw), Math.max(0, CW - cw)); st.oy = clamp(st.oy, Math.min(0, CH - ch), Math.max(0, CH - ch));
+    // the image can sit partly outside the frame (that part is cropped off), as long as a tenth of it stays in
+    st.ox = clamp(st.ox, -cw * 0.9, CW - cw * 0.1); st.oy = clamp(st.oy, -ch * 0.9, CH - ch * 0.1);
     return { CW, CH, cw, ch, k: st.target.w / CW, CW0, CH0 };
   }
 
@@ -60,14 +60,16 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
     } else if (st.fill === 'edge') {
       const L = Math.ceil(rx), T = Math.ceil(ry), R = Math.floor(rx + rw), B = Math.floor(ry + rh);
       x.save(); x.imageSmoothingEnabled = false;
-      x.drawImage(source, 0, 0, 1, h0, 0, ry, L + 1, rh);                 // left
-      x.drawImage(source, w0 - 1, 0, 1, h0, R - 1, ry, tw - R + 1, rh);   // right
-      x.drawImage(source, 0, 0, w0, 1, rx, 0, rw, T + 1);                 // top
-      x.drawImage(source, 0, h0 - 1, w0, 1, rx, B - 1, rw, th - B + 1);   // bottom
-      x.drawImage(source, 0, 0, 1, 1, 0, 0, L + 1, T + 1);
-      x.drawImage(source, w0 - 1, 0, 1, 1, R - 1, 0, tw - R + 1, T + 1);
-      x.drawImage(source, 0, h0 - 1, 1, 1, 0, B - 1, L + 1, th - B + 1);
-      x.drawImage(source, w0 - 1, h0 - 1, 1, 1, R - 1, B - 1, tw - R + 1, th - B + 1);
+      // only the sides where the frame has new area (an image past an edge has nothing to stretch there)
+      const l = L > 0, t = T > 0, r = R < tw, b = B < th;
+      if (l) x.drawImage(source, 0, 0, 1, h0, 0, ry, L + 1, rh);                 // left
+      if (r) x.drawImage(source, w0 - 1, 0, 1, h0, R - 1, ry, tw - R + 1, rh);   // right
+      if (t) x.drawImage(source, 0, 0, w0, 1, rx, 0, rw, T + 1);                 // top
+      if (b) x.drawImage(source, 0, h0 - 1, w0, 1, rx, B - 1, rw, th - B + 1);   // bottom
+      if (l && t) x.drawImage(source, 0, 0, 1, 1, 0, 0, L + 1, T + 1);
+      if (r && t) x.drawImage(source, w0 - 1, 0, 1, 1, R - 1, 0, tw - R + 1, T + 1);
+      if (l && b) x.drawImage(source, 0, h0 - 1, 1, 1, 0, B - 1, L + 1, th - B + 1);
+      if (r && b) x.drawImage(source, w0 - 1, h0 - 1, 1, 1, R - 1, B - 1, tw - R + 1, th - B + 1);
       x.restore();
       // soften the stretched streaks
       const soft = makeCanvas(tw, th), sx = soft.getContext('2d');
@@ -128,7 +130,14 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
     pv.setPointerCapture(e.pointerId);
     const g = geom(), f = 1 / (pv._ps * g.k);
     const start = { x: e.clientX, y: e.clientY, ox: st.ox, oy: st.oy };
-    const mv = (ev) => { st.ox = start.ox + (ev.clientX - start.x) * f; st.oy = start.oy + (ev.clientY - start.y) * f; draw(); };
+    // light snapping to the frame's edges and centre (hold Alt to place freely)
+    const snap = (v, size, frameSize, ev) => {
+      if (ev.altKey) return v;
+      const tol = 8 * f;
+      for (const t of [0, frameSize - size, (frameSize - size) / 2]) if (Math.abs(v - t) < tol) return t;
+      return v;
+    };
+    const mv = (ev) => { const g2 = geom(); st.ox = snap(start.ox + (ev.clientX - start.x) * f, g2.cw, g2.CW, ev); st.oy = snap(start.oy + (ev.clientY - start.y) * f, g2.ch, g2.CH, ev); draw(); };
     pv.addEventListener('pointermove', mv);
     pv.addEventListener('pointerup', () => pv.removeEventListener('pointermove', mv), { once: true });
   });
@@ -153,7 +162,7 @@ export function openExtend(source, { sourceId = null, meta = null, fromEditor = 
         h('button.btn.small', { title: 'Fill the shape completely, cropping the overhang', on: { click: () => { const g = geom(); st.room = 0; st.scale = Math.max(g.CW0 / w0, g.CH0 / h0); st.ox = null; draw(); controls(); } } }, '✂ Fill (crop)')),
       slider('Canvas size', MIN_ROOM, 1.5, 0.05, st.room, (v) => { st.room = v; prefs.room = v; st.ox = null; draw(); }, { title: 'Above 0 adds room around the image (extend); below 0 makes the frame smaller (crop)' }),
       slider('Image zoom', 0.3, MAX_ZOOM, 0.01, st.scale, (v) => { st.scale = v; prefs.scale = v; st.ox = null; draw(); }, { title: 'Shrink the image inside the frame, or zoom in to crop to a detail' }),
-      h('div.label', 'Position (or drag the image)'),
+      h('div.label', 'Position (or drag the image; it may stick out past the edges, Alt: no snapping)'),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 34px)', gap: '3px' } },
         ...[[0, 0, '↖'], [0.5, 0, '↑'], [1, 0, '↗'], [0, 0.5, '←'], [0.5, 0.5, '•'], [1, 0.5, '→'], [0, 1, '↙'], [0.5, 1, '↓'], [1, 1, '↘']].map(([ax, ay, l]) => h('button.btn.small', { on: { click: () => anchor(ax, ay) } }, l))),
       h('div.label', 'Fill new area with'),
