@@ -227,6 +227,7 @@ const sizeSlider = () => notchedSize({ presets: MASK_SIZES, get: () => ts.size, 
 export const areaEditing = () => E?.tool?.id === 'mask' && ts.mode === 'area';
 export function editArea() { if (E.tool?.id !== 'mask') E.setTool('mask'); setMode('area'); }
 function stepSize(dir) {
+  if (ts.snap && ts.mode !== 'area') { ts.size = clamp((Math.max(1, Math.round(ts.size / B)) + dir) * B, B, 400); saveTs(); E.refreshOptions(); E.requestDraw(); return; }   // one block at a time
   const f = ts.size < 10 ? 1 : ts.size < 40 ? 2 : 5;
   ts.size = clamp(ts.size + dir * f, 1, 400); saveTs(); E.refreshOptions(); E.requestDraw();
 }
@@ -235,27 +236,57 @@ function stepSize(dir) {
 export const blocksView = () => !!view.blocks;
 
 const B = 8;
-/** The 8×8 blocks (as "i,j") a round (or square) brush of `size` at (x, y) touches, like NovelAI's site. */
-function blocksAt(x, y, size, square = false, out = new Set()) {
-  const r = Math.max(0.5, size / 2);
-  const W = E.doc?.w ?? Infinity, H = E.doc?.h ?? Infinity;
-  const c0 = Math.max(0, Math.floor((x - r) / B)), c1 = Math.min(Math.ceil(W / B) - 1, Math.floor((x + r - 1e-6) / B));
-  const r0 = Math.max(0, Math.floor((y - r) / B)), r1 = Math.min(Math.ceil(H / B) - 1, Math.floor((y + r - 1e-6) / B));
-  const before = out.size;
-  for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
-    if (square) { out.add(i + ',' + j); continue; }
-    const nx = clamp(x, i * B, i * B + B), ny = clamp(y, j * B, j * B + B);   // nearest point of the block
-    if ((nx - x) ** 2 + (ny - y) ** 2 < r * r) out.add(i + ',' + j);
+/**
+ * The brush is a fixed pattern of whole 8×8 blocks, like NovelAI's mask brush: its size is a number of
+ * blocks across, and it jumps from block to block instead of sliding a circle under the grid,
+ * so it always has the same shape. Odd sizes sit on the block under the pointer, even sizes on the nearest grid corner.
+ */
+const fpCache = new Map();
+function footprint(size, square) {
+  const n = Math.max(1, Math.round(size / B)), key = n + (square ? 's' : 'r');
+  if (fpCache.has(key)) return fpCache.get(key);
+  const offs = [], lo = -Math.floor(n / 2), r2 = (n / 2) ** 2;
+  for (let dj = lo; dj < lo + n; dj++) for (let di = lo; di < lo + n; di++) {
+    // centre of block (di, dj) relative to the brush centre, in blocks
+    const cx = n % 2 ? di : di + 0.5, cy = n % 2 ? dj : dj + 0.5;
+    if (square || n <= 2 || cx * cx + cy * cy <= r2) offs.push([di, dj]);
   }
-  if (out.size === before && x >= 0 && y >= 0 && x < W && y < H) out.add(Math.floor(x / B) + ',' + Math.floor(y / B));
+  const fp = { n, offs }; fpCache.set(key, fp); return fp;
+}
+/** The block the brush is anchored to at (x, y). */
+function anchor(x, y, n) { return n % 2 ? [Math.floor(x / B), Math.floor(y / B)] : [Math.round(x / B), Math.round(y / B)]; }
+function blocksAt(x, y, size, square = false, out = new Set()) {
+  const W = E.doc?.w ?? Infinity, H = E.doc?.h ?? Infinity, { n, offs } = footprint(size, square), [ai, aj] = anchor(x, y, n);
+  const mi = Math.ceil(W / B), mj = Math.ceil(H / B);
+  for (const [di, dj] of offs) { const i = ai + di, j = aj + dj; if (i >= 0 && j >= 0 && i < mi && j < mj) out.add(i + ',' + j); }
   return out;
 }
 /** Fill the blocks a brush covers going from a to b (block-snapped stroke). */
 function blockSeg(x, a, b, size, square) {
-  const d = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(1, Math.ceil(d / Math.max(2, Math.min(B, size / 3))));
+  const d = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(1, Math.ceil(d / 4));
   const on = new Set();
   for (let k = 0; k <= n; k++) blocksAt(a.x + ((b.x - a.x) * k) / n, a.y + ((b.y - a.y) * k) / n, size, square, on);
   for (const key of on) { const [i, j] = key.split(',').map(Number); x.fillRect(i * B, j * B, B, B); }
+}
+/** Outline of the mask brush's fixed block pattern at (x, y). */
+function drawFootprintCursor(ctx, x, y, size, color, dashed, square) {
+  const on = blocksAt(x, y, size, square);
+  if (!on.size) return;
+  const rect = E.viewRect();
+  const pt = (ix, iy) => { const p = E.toScreen(ix, iy); return [p.x - rect.left, p.y - rect.top]; };
+  ctx.save(); ctx.beginPath();
+  for (const k of on) {
+    const [i, j] = k.split(',').map(Number), X = i * B, Y = j * B;
+    const edge = (ax, ay, bx, by) => { const a = pt(ax, ay), b = pt(bx, by); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); };
+    if (!on.has(i + ',' + (j - 1))) edge(X, Y, X + B, Y);
+    if (!on.has(i + ',' + (j + 1))) edge(X, Y + B, X + B, Y + B);
+    if (!on.has((i - 1) + ',' + j)) edge(X, Y, X, Y + B);
+    if (!on.has((i + 1) + ',' + j)) edge(X + B, Y, X + B, Y + B);
+  }
+  ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+  if (dashed) ctx.setLineDash([4, 3]);
+  ctx.stroke(); ctx.restore();
 }
 /** One stroke step: 8 px blocks (default, as NovelAI receives the mask) or a smooth round pen. */
 function paintSeg(x, a, b) {
@@ -362,7 +393,8 @@ export const maskTool = {
   },
   drawScreen(ctx) {
     if (!hover || ts.mode === 'area') return;
-    if (view.blocks || ts.snap) { drawBlockCursor(ctx, E, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser', ts.snap && ts.square); return; }
+    if (ts.snap) { drawFootprintCursor(ctx, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser', ts.square); return; }
+    if (view.blocks) { drawBlockCursor(ctx, E, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser'); return; }
     drawOutline(ctx, hover.x, hover.y, ts.size, view.color, ts.mode === 'eraser');
   },
   statusText() { return `${ts.mode === 'eraser' ? 'mask eraser' : 'mask pen'} (${hotkeys.keyText('mask.toggle')})`; },
