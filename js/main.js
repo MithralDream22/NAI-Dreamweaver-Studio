@@ -49,7 +49,7 @@ if (state.settings.apiKey) gen.refreshSubscription();
 else events.emit('subscription', null);
 setInterval(() => { if (state.settings.apiKey && document.visibilityState === 'visible') gen.refreshSubscription(); }, 5 * 60 * 1000);
 
-addEventListener('beforeunload', saveAll);
+addEventListener('beforeunload', () => { if (!window.__ndwsSkipSave) saveAll(); });
 addEventListener('unhandledrejection', (e) => { console.error('Unhandled:', e.reason?.stack || e.reason); toast(String(e.reason?.message || e.reason), { kind: 'error' }); });
 addEventListener('error', (e) => { if (e.error) console.error('Uncaught:', e.error.stack || e.message); });
 

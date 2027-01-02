@@ -98,7 +98,7 @@ export function openSettings() {
     sec('History',
       slider('Keep up to', 100, 5000, 100, s.historyLimit, (v) => setSettings({ historyLimit: v }), { title: 'Older images are removed (favourites are kept)' }),
       h('div.row',
-        h('button.btn.small', { on: { click: exportSettings } }, '⤓ Export settings & chunks'),
+        h('button.btn.small', { on: { click: exportSettings } }, '⤓ Export settings'),
         h('button.btn.small', { on: { click: importSettings } }, '⤒ Import'),
         h('span.grow'),
         h('button.btn.small.danger', { on: { click: async () => { if (await confirmDialog('Delete all history images (favourites too)?', 'Delete all', true)) { await db.clearStore('images'); location.reload(); } } } }, 'Clear history'))),
@@ -111,21 +111,34 @@ export function openSettings() {
 }
 
 function exportSettings() {
-  saveAll();
-  const data = { app: 'nai-dreamweaver-studio', v: 1, settings: { ...state.settings, apiKey: undefined }, gen: state.gen, chunks: state.chunks, ui: state.ui };
-  downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), 'dreamweaver-settings.json');
+  const withKey = switchEl('Include my NovelAI key', true, () => {});
+  const m = modal('Export settings', h('div.col',
+    h('p.small', 'One file with everything you need on another device: settings, prompt and characters, chunks, hotkeys and the remote, tool settings, stamps, saved vibes and precise references. The image history is not included.'),
+    withKey,
+    h('p.small.muted', 'With the key, anyone who has the file can use your NovelAI account. Keep it private.'),
+    h('div.row', h('span.grow'), h('button.btn.primary', { on: { click: async (e) => {
+      e.currentTarget.disabled = true;
+      try {
+        const { makeBackup } = await import('../backup.js');
+        const blob = await makeBackup({ withKey: withKey.querySelector('input')?.checked !== false });
+        const d = new Date(), p = (n) => String(n).padStart(2, '0');
+        await downloadBlob(blob, `dreamweaver-settings-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.json`, { ask: true });
+        m.close?.();
+      } catch (err) { toast(err.message, { kind: 'error' }); }
+      e.currentTarget.disabled = false;
+    } } }, '⤓ Export'))));
 }
 async function importSettings() {
   const [f] = await pickFiles('application/json,.json');
   if (!f) return;
   try {
+    const { describe, restoreBackup } = await import('../backup.js');
     const d = JSON.parse(await f.text());
-    if (d.app !== 'nai-dreamweaver-studio') throw new Error('Not a Dreamweaver settings file');
-    const key = state.settings.apiKey;
-    Object.assign(state.settings, d.settings || {}, { apiKey: key });
-    Object.assign(state.gen, d.gen || {});
-    Object.assign(state.chunks, d.chunks || {});
-    saveAll();
-    setTimeout(() => location.reload(), 300);
+    const info = describe(d);
+    const what = info.old ? 'settings and chunks' : `settings, chunks, ${info.stamps} stamp${info.stamps === 1 ? '' : 's'} and ${info.assets} saved vibe / reference image${info.assets === 1 ? '' : 's'}${info.withKey ? ', and the NovelAI key' : ''}`;
+    if (!(await confirmDialog(`Load the ${what} from this file? They replace what this device has now (your image history stays).`, 'Load', true))) return;
+    await restoreBackup(d);
+    toast('Loaded. Restarting…');
+    setTimeout(() => location.reload(), 400);
   } catch (e) { toast(e.message, { kind: 'error' }); }
 }

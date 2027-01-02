@@ -245,7 +245,7 @@ Shortcuts follow your keyboard layout (Ctrl+Z is Z wherever your layout has it).
 | API key, settings, current prompt and characters, chunks | `localStorage` (`ndws.*`) |
 | History images, vibe / reference images and vibe encodings, stamps, tag-wiki cache | IndexedDB `nai-dreamweaver-studio` |
 
-Clearing the site data for the page removes all of it. *Settings → Export settings & chunks* makes a backup (without the API key); stamps have their own export.
+Clearing the site data for the page removes all of it. *Settings → History → ⤓ Export settings* saves one file with everything you need on another device: settings, prompt and characters, chunks, hotkeys and the 8BitDo remote, tool settings, stamps, saved vibes and precise references (with their encodings), and, if you leave the switch on, your NovelAI key. The image history is not included. *⤒ Import* on the other device loads it (it replaces that device's settings, stamps and saved images; its history stays). Stamps also have their own export.
 
 The desktop app also keeps a small log (`dreamweaver.log` in its config folder, `~/.config/NAI Dreamweaver Studio`) with errors, crashes and one line per generation (model, size, no prompts, no key). **Settings → About → 📄 Open log** shows it. If the window ever crashes it reloads by itself and says so.
 
